@@ -12,7 +12,11 @@ permissions:
 jobs:
   build:
     name: 编译 iOS 15.4 兼容真机包
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     defaults:
       run:
@@ -135,7 +139,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NikonConnect-iOS15-v0.5.0-trollstore-IPA
+          name: NikonConnect-iOS15-v0.5.0-trollstore-IPA-${{ matrix.os }}
           path: |
             result/NikonConnect-iOS15.4-v0.5.0-trollstore.ipa
             result/SHA256SUMS-ios15-v0.5.0-trollstore.txt
@@ -151,7 +155,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NikonConnect-iOS15-v0.5.0-trollstore-build-logs
+          name: NikonConnect-iOS15-v0.5.0-trollstore-logs-${{ matrix.os }}
           path: |
             result/*.log
             result/build-info-ios15-v0.5.0-trollstore.txt
