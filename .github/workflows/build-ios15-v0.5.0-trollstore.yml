@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     name: 编译 iOS 15.4 兼容真机包
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 55
     defaults:
       run:
