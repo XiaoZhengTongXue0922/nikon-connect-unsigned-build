@@ -55,37 +55,6 @@ jobs:
           fi
           xcodegen --version | tee -a "$GITHUB_WORKSPACE/result/build-info.txt"
 
-      - name: 应用 Swift 6 与资源编译修复
-        working-directory: source
-        run: |
-          set -euo pipefail
-          git apply <<'SWIFTFIX'
-          diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-          --- a/Services/PTPIPSession+Lifecycle.swift
-          +++ b/Services/PTPIPSession+Lifecycle.swift
-          @@ -454,7 +454,7 @@ extension PTPIPSession {
-                   )
-               }
-
-          -    func withExclusiveCommandChannelAccess<T>(
-          +    func withExclusiveCommandChannelAccess<T: Sendable>(
-                   _ operation: () async throws -> T
-               ) async throws -> T {
-                   await acquireCommandChannelAccess()
-          diff --git a/project.yml b/project.yml
-          --- a/project.yml
-          +++ b/project.yml
-          @@ -27,7 +27,6 @@ targets:
-                 - path: Features
-                 - path: Services
-                 - path: Infrastructure
-          -    resources:
-                 - path: Resources/Assets.xcassets
-               dependencies:
-                 - target: DownloadActivityWidgetExtension
-          SWIFTFIX
-          echo 'Swift 6 / 资源修复已应用'
-
       - name: 应用 CConnect 功能补丁
         working-directory: source
         run: |
@@ -3980,7 +3949,7 @@ jobs:
           +    }
           +}
           diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-          index 8524ba9fa85cc6795df7b5de6bfb02eec3aab1f4..8b8192980808e72a376130b84d1ba85b98409941 100644
+          index 8524ba9fa85cc6795df7b5de6bfb02eec3aab1f4..4b8da195d7e08f8bea30ce2721b4892788aeba30 100644
           --- a/Services/PTPIPSession+Lifecycle.swift
           +++ b/Services/PTPIPSession+Lifecycle.swift
           @@ -1,513 +1,518 @@
@@ -4958,7 +4927,7 @@ jobs:
           +        )
           +    }
           +
-          +    func withExclusiveCommandChannelAccess<T>(
+          +    func withExclusiveCommandChannelAccess<T: Sendable>(
           +        _ operation: () async throws -> T
           +    ) async throws -> T {
           +        await acquireCommandChannelAccess()
@@ -5871,10 +5840,10 @@ jobs:
           +    }
           +}
           diff --git a/project.yml b/project.yml
-          index 088185a8ee2db3e378dab1dd9ce55d25476c0f0d..406492ae0d38a13b240956b870669b40bd51c0e1 100644
+          index 088185a8ee2db3e378dab1dd9ce55d25476c0f0d..8494578cc760122e276dda52142bf6ac45c94f47 100644
           --- a/project.yml
           +++ b/project.yml
-          @@ -1,78 +1,78 @@
+          @@ -1,78 +1,77 @@
           -name: NikonConnectIOS
           -
           -options:
@@ -5982,7 +5951,6 @@ jobs:
           +      - path: Features
           +      - path: Services
           +      - path: Infrastructure
-          +    resources:
           +      - path: Resources/Assets.xcassets
           +    dependencies:
           +      - target: DownloadActivityWidgetExtension
