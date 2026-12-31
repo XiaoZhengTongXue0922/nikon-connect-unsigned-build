@@ -6149,10 +6149,10 @@ jobs:
           +    }
           +}
           diff --git a/Services/PTPIPPrimitives.swift b/Services/PTPIPPrimitives.swift
-          index a75e984..9871d10 100644
+          index a75e984..c07d327 100644
           --- a/Services/PTPIPPrimitives.swift
           +++ b/Services/PTPIPPrimitives.swift
-          @@ -1,380 +1,457 @@
+          @@ -1,380 +1,458 @@
           -import Foundation
           -
           -enum PTPIPPacketType: UInt32, Sendable {
@@ -6578,6 +6578,7 @@ jobs:
           +    case setDevicePropValue = 0x1016
           +    // 遥控相关：Nikon 私有操作
           +    case nikonAfDrive = 0x90C1
+          +    case nikonAfDriveCancel = 0x9206
           +    case nikonDeviceReady = 0x90C8
           +    case nikonStartLiveView = 0x9201
           +    case nikonEndLiveView = 0x9202
