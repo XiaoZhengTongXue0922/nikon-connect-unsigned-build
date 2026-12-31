@@ -61,10 +61,10 @@ jobs:
           set -euo pipefail
           cat > "$RUNNER_TEMP/cconnect.patch" <<'USERPATCH'
           diff --git a/App/NikonConnectApp.swift b/App/NikonConnectApp.swift
-          index a30581435e2f45f123fba9b01a8756176457388e..38388786abdf3f8bb5244594aeaa371d5c9b254a 100644
+          index a30581435e2f45f123fba9b01a8756176457388e..de92f8c1bd00dd4912f1d3daf0cedd57bf0b32c8 100644
           --- a/App/NikonConnectApp.swift
           +++ b/App/NikonConnectApp.swift
-          @@ -1,66 +1,75 @@
+          @@ -1,66 +1,85 @@
           -import SwiftUI
           -
           -@main
@@ -169,14 +169,14 @@ jobs:
           +                shell: shell
           +            )
           +        )
-          +        _downloadViewModel = StateObject(
-          +            wrappedValue: DownloadManagerViewModel(
-          +                downloadStore: downloadStore,
-          +                photoLibraryExportService: photoLibraryExportService,
-          +                sessionCoordinator: sessionCoordinator,
-          +                shell: shell
-          +            )
+          +        let downloadViewModel = DownloadManagerViewModel(
+          +            downloadStore: downloadStore,
+          +            photoLibraryExportService: photoLibraryExportService,
+          +            sessionCoordinator: sessionCoordinator,
+          +            shell: shell
           +        )
+          +
+          +        _downloadViewModel = StateObject(wrappedValue: downloadViewModel)
           +        _remoteControlViewModel = StateObject(
           +            wrappedValue: RemoteControlViewModel(
           +                sessionCoordinator: sessionCoordinator,
@@ -184,6 +184,16 @@ jobs:
           +                shell: shell
           +            )
           +        )
+          +
+          +        MediaActionCenter.shared.configure(
+          +            downloadStore: downloadStore,
+          +            photoLibraryExportService: photoLibraryExportService
+          +        )
+          +        MediaActionCenter.shared.onLibraryChanged = {
+          +            Task { @MainActor in
+          +                await downloadViewModel.refreshDownloads()
+          +            }
+          +        }
           +    }
           +
           +    var body: some Scene {
@@ -1504,23 +1514,52 @@ jobs:
                        applyQueueState(state)
                    } catch {
           diff --git a/Features/Downloads/DownloadRecordRow.swift b/Features/Downloads/DownloadRecordRow.swift
-          index 54cd68967bcf424f13124bdd355700485109fb28..e46741d57ac1ea704f0cd8fc37beaadc1da243d0 100644
+          index 54cd68967bcf424f13124bdd355700485109fb28..8530801a4265dff0e56ed634cfbb8bea19894203 100644
           --- a/Features/Downloads/DownloadRecordRow.swift
           +++ b/Features/Downloads/DownloadRecordRow.swift
-          @@ -2,6 +2,8 @@ import SwiftUI
+          @@ -2,15 +2,18 @@ import SwiftUI
            
            struct DownloadRecordRow: View {
                let record: DownloadRecord
           +    var isExporting = false
           +    var onExportToPhotoLibrary: (() -> Void)?
+          +    var onOpen: (() -> Void)?
+          +
+          +    private var kind: LocalMediaKind {
+          +        LocalMediaKind(fileExtension: record.savedURL.pathExtension)
+          +    }
            
                var body: some View {
                    HStack(spacing: 12) {
-          @@ -53,6 +55,24 @@ struct DownloadRecordRow: View {
+          -            Image(systemName: fileIcon)
+          -                .font(.system(size: 18))
+          -                .foregroundStyle(fileColor)
+          -                .frame(width: 36, height: 36)
+          -                .background(fileColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          -            
+          +            LocalMediaThumbnailView(url: record.savedURL, kind: kind, size: 52)
+          +
+                       VStack(alignment: .leading, spacing: 4) {
+                           HStack(alignment: .firstTextBaseline) {
+                               Text(record.fileName)
+          @@ -53,29 +56,35 @@ struct DownloadRecordRow: View {
                            }
                            .foregroundStyle(AppTheme.inkMuted)
                        }
-          +
+          -        }
+          -        .padding(.vertical, 4)
+          -    }
+           
+          -    private var fileIcon: String {
+          -        let ext = record.savedURL.pathExtension.lowercased()
+          -        if ext == "mov" || ext == "mp4" {
+          -            return "film"
+          -        } else if ext == "nef" || ext == "nrw" || ext == "raw" {
+          -            return "camera.aperture"
+          -        } else {
+          -            return "photo"
+          -        }
+          -    }
           +            if !record.exportedToPhotoLibrary, let onExportToPhotoLibrary {
           +                Button(action: onExportToPhotoLibrary) {
           +                    if isExporting {
@@ -1538,9 +1577,28 @@ jobs:
           +                .disabled(isExporting)
           +                .accessibilityLabel("保存到相册")
           +            }
+           
+          -    private var fileColor: Color {
+          -        let ext = record.savedURL.pathExtension.lowercased()
+          -        if ext == "mov" || ext == "mp4" {
+          -            return AppTheme.danger
+          -        } else if ext == "nef" || ext == "nrw" || ext == "raw" {
+          -            return AppTheme.accentStrong
+          -        } else {
+          -            return AppTheme.info
+          +            if onOpen != nil {
+          +                Image(systemName: "chevron.right")
+          +                    .font(.system(size: 12, weight: .semibold))
+          +                    .foregroundStyle(AppTheme.inkMuted)
+          +            }
+          +        }
+          +        .contentShape(Rectangle())
+          +        .onTapGesture {
+          +            onOpen?()
                    }
-                   .padding(.vertical, 4)
+          +        .padding(.vertical, 4)
                }
+           }
           diff --git a/Features/Downloads/DownloadsContainerView.swift b/Features/Downloads/DownloadsContainerView.swift
           index 367c3b9868375eb76044fe1b70b08e2153211b67..8023e2c4e7a2e87f1422a3d295bbbb4c7ff3ae50 100644
           --- a/Features/Downloads/DownloadsContainerView.swift
@@ -1564,20 +1622,32 @@ jobs:
                    )
                }
           diff --git a/Features/Downloads/DownloadsView.swift b/Features/Downloads/DownloadsView.swift
-          index d472edc2c200317b2deb04839b0823455041d7fd..d95ed6ff6f5672253daae79b5451e24d3ab518da 100644
+          index d472edc2c200317b2deb04839b0823455041d7fd..220ed4e197ee7b57e5e6e65793bfa7487b97b140 100644
           --- a/Features/Downloads/DownloadsView.swift
           +++ b/Features/Downloads/DownloadsView.swift
-          @@ -19,6 +19,9 @@ struct DownloadsView: View {
+          @@ -19,6 +19,11 @@ struct DownloadsView: View {
                let onCancelJob: (DownloadJob) -> Void
                let onRetryJob: (DownloadJob) -> Void
                let onClearFinishedJobs: () -> Void
           +    let exportingRecordIDs: Set<UUID>
           +    let onExportRecord: (DownloadRecord) -> Void
           +    let onExportAllToPhotoLibrary: () -> Void
+          +
+          +    @State private var previewSeed: MediaPreviewSeed?
            
                var body: some View {
                    ScrollView {
-          @@ -200,6 +203,33 @@ struct DownloadsView: View {
+          @@ -52,6 +57,9 @@ struct DownloadsView: View {
+                           }
+                       }
+                   }
+          +        .fullScreenCover(item: $previewSeed) { seed in
+          +            MediaViewerView(seed: seed)
+          +        }
+               }
+           
+               private var exportedCount: Int {
+          @@ -200,6 +208,33 @@ struct DownloadsView: View {
                        SectionHeader(title: "最近完成")
            
                        CustomCard {
@@ -1611,7 +1681,7 @@ jobs:
                            if downloads.isEmpty {
                                VStack(alignment: .center, spacing: 10) {
                                    Image(systemName: "tray")
-          @@ -215,7 +245,13 @@ struct DownloadsView: View {
+          @@ -215,7 +250,20 @@ struct DownloadsView: View {
                            } else {
                                VStack(spacing: 0) {
                                    ForEach(downloads) { record in
@@ -1621,12 +1691,19 @@ jobs:
           +                                isExporting: exportingRecordIDs.contains(record.id),
           +                                onExportToPhotoLibrary: {
           +                                    onExportRecord(record)
+          +                                },
+          +                                onOpen: {
+          +                                    previewSeed = MediaPreviewSeed(
+          +                                        url: record.savedURL,
+          +                                        title: record.fileName,
+          +                                        recordID: record.id
+          +                                    )
           +                                }
           +                            )
            
                                        if record.id != downloads.last?.id {
                                            Divider()
-          @@ -224,6 +260,7 @@ struct DownloadsView: View {
+          @@ -224,6 +272,7 @@ struct DownloadsView: View {
                                    }
                                }
                            }
@@ -1634,12 +1711,967 @@ jobs:
                        }
                    }
                }
+          diff --git a/Features/MediaViewer/LocalMediaThumbnailView.swift b/Features/MediaViewer/LocalMediaThumbnailView.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..3e1640c06311829084d4ecf94ead4a520fa4b77f
+          --- /dev/null
+          +++ b/Features/MediaViewer/LocalMediaThumbnailView.swift
+          @@ -0,0 +1,71 @@
+          +import SwiftUI
+          +#if canImport(UIKit)
+          +import UIKit
+          +#endif
+          +
+          +/// 本地文件缩略图（照片取降采样图，视频取首帧），带内存缓存。
+          +struct LocalMediaThumbnailView: View {
+          +    let url: URL
+          +    let kind: LocalMediaKind
+          +    var size: CGFloat = 56
+          +
+          +    @State private var imageData: Data?
+          +
+          +    var body: some View {
+          +        ZStack {
+          +            RoundedRectangle(cornerRadius: 10, style: .continuous)
+          +                .fill(AppTheme.surfaceMuted)
+          +
+          +            if let imageData, let image = UIImage(data: imageData) {
+          +                Image(uiImage: image)
+          +                    .resizable()
+          +                    .scaledToFill()
+          +                    .frame(width: size, height: size)
+          +                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+          +            } else {
+          +                Image(systemName: kind.systemImage)
+          +                    .font(.system(size: max(size * 0.32, 14), weight: .semibold))
+          +                    .foregroundStyle(AppTheme.inkMuted)
+          +            }
+          +
+          +            if kind == .video {
+          +                VStack {
+          +                    Spacer()
+          +                    HStack {
+          +                        Spacer()
+          +                        Image(systemName: "play.circle.fill")
+          +                            .font(.system(size: 16, weight: .semibold))
+          +                            .foregroundStyle(.white)
+          +                            .shadow(radius: 2)
+          +                            .padding(6)
+          +                    }
+          +                }
+          +                .frame(width: size, height: size)
+          +            }
+          +        }
+          +        .frame(width: size, height: size)
+          +        .task(id: url.absoluteString) {
+          +            await loadThumbnail()
+          +        }
+          +    }
+          +
+          +    private func loadThumbnail() async {
+          +        guard imageData == nil else { return }
+          +
+          +        let key = "\(url.path)#\(kind.rawValue)"
+          +        if let cached = await LocalMediaThumbnailCache.shared.cached(key) {
+          +            imageData = cached
+          +            return
+          +        }
+          +
+          +        let mediaKind = kind
+          +        let targetURL = url
+          +        let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+          +            LocalMediaThumbnailService.thumbnailData(for: targetURL, kind: mediaKind, maxPixelSize: 240)
+          +        }.value
+          +
+          +        guard let data else { return }
+          +        await LocalMediaThumbnailCache.shared.insert(data, for: key)
+          +        imageData = data
+          +    }
+          +}
+          diff --git a/Features/MediaViewer/MediaActionCenter.swift b/Features/MediaViewer/MediaActionCenter.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..5d8aaf32f8adb8d8c6af5ed7416c4768e68a5e65
+          --- /dev/null
+          +++ b/Features/MediaViewer/MediaActionCenter.swift
+          @@ -0,0 +1,50 @@
+          +import Foundation
+          +import SwiftUI
+          +
+          +/// 全 App 共享的媒体动作中心：负责“编辑结果落盘 + 导出到系统相册”。
+          +/// 用单例是为了避免把下载存储服务在多个页面之间层层透传。
+          +@MainActor
+          +final class MediaActionCenter: ObservableObject {
+          +    static let shared = MediaActionCenter()
+          +
+          +    private var downloadStore: (any DownloadStoring)?
+          +    private var photoLibraryExportService: (any PhotoLibraryExporting)?
+          +
+          +    /// 有新文件落盘时回调（用于刷新下载列表）。
+          +    var onLibraryChanged: (() -> Void)?
+          +
+          +    func configure(
+          +        downloadStore: any DownloadStoring,
+          +        photoLibraryExportService: any PhotoLibraryExporting
+          +    ) {
+          +        self.downloadStore = downloadStore
+          +        self.photoLibraryExportService = photoLibraryExportService
+          +    }
+          +
+          +    /// 把编辑结果保存进 App 下载目录，返回新的文件 URL。
+          +    @discardableResult
+          +    func saveEditedFile(
+          +        at url: URL,
+          +        preferredName: String,
+          +        sourceIdentifier: String
+          +    ) async throws -> URL {
+          +        guard let downloadStore else {
+          +            throw CameraAppError.fileSystemFailure("应用存储尚未就绪。")
+          +        }
+          +
+          +        let record = try await downloadStore.storeEditedFile(
+          +            at: url,
+          +            preferredName: preferredName,
+          +            sourceIdentifier: sourceIdentifier
+          +        )
+          +        onLibraryChanged?()
+          +        return record.savedURL
+          +    }
+          +
+          +    func exportToPhotoLibrary(url: URL) async throws {
+          +        guard let photoLibraryExportService else {
+          +            throw CameraAppError.fileSystemFailure("相册服务尚未就绪。")
+          +        }
+          +        try await photoLibraryExportService.exportFile(at: url)
+          +    }
+          +}
+          diff --git a/Features/MediaViewer/MediaPreviewModels.swift b/Features/MediaViewer/MediaPreviewModels.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..b20d9ad1bea1fbc2870ca3e126242eb45464b2e1
+          --- /dev/null
+          +++ b/Features/MediaViewer/MediaPreviewModels.swift
+          @@ -0,0 +1,51 @@
+          +import Foundation
+          +
+          +/// 本地媒体文件的类型判定（下载目录里的照片/视频/RAW）。
+          +enum LocalMediaKind: String {
+          +    case image
+          +    case video
+          +    case raw
+          +    case unsupported
+          +
+          +    init(fileExtension: String) {
+          +        switch fileExtension.lowercased() {
+          +        case "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "gif", "bmp":
+          +            self = .image
+          +        case "mov", "mp4", "m4v", "3gp", "avi":
+          +            self = .video
+          +        case "nef", "nrw", "cr2", "raf", "arw", "dng", "orf":
+          +            self = .raw
+          +        default:
+          +            self = .unsupported
+          +        }
+          +    }
+          +
+          +    /// RAW 文件在 iOS 上一般也能用系统解码器解出预览图，所以和图片一样可预览。
+          +    var canPreview: Bool { self == .image || self == .raw }
+          +
+          +    var isPlayableVideo: Bool { self == .video }
+          +
+          +    var systemImage: String {
+          +        switch self {
+          +        case .image: return "photo"
+          +        case .raw: return "camera.aperture"
+          +        case .video: return "film"
+          +        case .unsupported: return "doc"
+          +        }
+          +    }
+          +}
+          +
+          +/// 预览/编辑入口的统一载荷。
+          +struct MediaPreviewSeed: Identifiable {
+          +    let id = UUID()
+          +    let url: URL
+          +    let title: String
+          +    /// 该文件对应的下载记录（编辑后可以回写标记），远程临时预览时为 nil。
+          +    let recordID: UUID?
+          +
+          +    init(url: URL, title: String, recordID: UUID? = nil) {
+          +        self.url = url
+          +        self.title = title
+          +        self.recordID = recordID
+          +    }
+          +}
+          diff --git a/Features/MediaViewer/MediaViewerView.swift b/Features/MediaViewer/MediaViewerView.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..ba6a36c119216aa3eb18cd64270a8942b72d0239
+          --- /dev/null
+          +++ b/Features/MediaViewer/MediaViewerView.swift
+          @@ -0,0 +1,266 @@
+          +import AVKit
+          +import SwiftUI
+          +#if canImport(UIKit)
+          +import UIKit
+          +#endif
+          +
+          +/// 本地照片/视频的全屏预览 + 导出 + 编辑入口。
+          +/// 下载记录行、遥控拍摄结果都复用这个视图。
+          +struct MediaViewerView: View {
+          +    let seed: MediaPreviewSeed
+          +
+          +    @Environment(\.dismiss) private var dismiss
+          +
+          +    @State private var kind: LocalMediaKind
+          +    @State private var imageData: Data?
+          +    @State private var player: AVPlayer?
+          +    @State private var isEditingPhoto = false
+          +    @State private var isEditingVideo = false
+          +    @State private var isExporting = false
+          +    @State private var isLoading = true
+          +    @State private var statusMessage: String?
+          +    @State private var editedPreviewURL: URL?
+          +
+          +    init(seed: MediaPreviewSeed) {
+          +        self.seed = seed
+          +        _kind = State(initialValue: LocalMediaKind(fileExtension: seed.url.pathExtension))
+          +    }
+          +
+          +    var body: some View {
+          +        NavigationStack {
+          +            ZStack {
+          +                Color.black.ignoresSafeArea()
+          +
+          +                content
+          +            }
+          +            .safeAreaInset(edge: .bottom) {
+          +                actionBar
+          +            }
+          +            .navigationTitle(seed.title)
+          +            .navigationBarTitleDisplayMode(.inline)
+          +            .toolbarColorScheme(.dark, for: .navigationBar)
+          +            .toolbar {
+          +                ToolbarItem(placement: .navigationBarLeading) {
+          +                    Button("关闭") { dismiss() }
+          +                        .foregroundStyle(.white)
+          +                }
+          +                ToolbarItem(placement: .navigationBarTrailing) {
+          +                    ShareLink(item: editedPreviewURL ?? seed.url) {
+          +                        Image(systemName: "square.and.arrow.up")
+          +                    }
+          +                    .foregroundStyle(.white)
+          +                }
+          +            }
+          +        }
+          +        .task {
+          +            await load()
+          +        }
+          +        .onDisappear {
+          +            player?.pause()
+          +            player = nil
+          +        }
+          +        .sheet(isPresented: $isEditingPhoto) {
+          +            PhotoEditorView(url: seed.url, originalData: imageData) { editedURL in
+          +                editedPreviewURL = editedURL
+          +                imageData = try? Data(contentsOf: editedURL)
+          +                kind = .image
+          +                statusMessage = "已保存编辑结果：\((editedURL.lastPathComponent))"
+          +                Haptics.notification(.success)
+          +            }
+          +        }
+          +        .sheet(isPresented: $isEditingVideo) {
+          +            VideoTrimEditorView(url: editedPreviewURL ?? seed.url) { editedURL in
+          +                editedPreviewURL = editedURL
+          +                rebuildPlayer(url: editedURL)
+          +                statusMessage = "已保存裁剪结果：\(editedURL.lastPathComponent)"
+          +                Haptics.notification(.success)
+          +            }
+          +        }
+          +    }
+          +
+          +    // MARK: - 内容
+          +
+          +    @ViewBuilder
+          +    private var content: some View {
+          +        switch kind {
+          +        case .image, .raw:
+          +            if let imageData, let image = UIImage(data: imageData) {
+          +                ZoomablePhotoView(image: image)
+          +            } else if isLoading {
+          +                ProgressView().tint(.white)
+          +            } else {
+          +                unavailableHint("这个文件无法在 App 内解码预览，可以先保存到系统相册再用“照片”打开。")
+          +            }
+          +        case .video:
+          +            if let player {
+          +                VideoPlayer(player: player)
+          +                    .ignoresSafeArea(edges: .horizontal)
+          +                    .onAppear { player.play() }
+          +            } else if isLoading {
+          +                ProgressView().tint(.white)
+          +            } else {
+          +                unavailableHint("视频无法加载，可能文件不完整。")
+          +            }
+          +        case .unsupported:
+          +            unavailableHint("暂不支持预览这种格式（\(seed.url.pathExtension.uppercased())）。")
+          +        }
+          +    }
+          +
+          +    private func unavailableHint(_ text: String) -> some View {
+          +        VStack(spacing: 12) {
+          +            Image(systemName: "exclamationmark.triangle")
+          +                .font(.system(size: 30, weight: .semibold))
+          +                .foregroundStyle(.white.opacity(0.7))
+          +            Text(text)
+          +                .font(.system(.footnote, design: .rounded))
+          +                .foregroundStyle(.white.opacity(0.85))
+          +                .multilineTextAlignment(.center)
+          +                .padding(.horizontal, 32)
+          +        }
+          +    }
+          +
+          +    private var actionBar: some View {
+          +        VStack(spacing: 10) {
+          +            if let statusMessage {
+          +                Text(statusMessage)
+          +                    .font(.system(.caption, design: .rounded))
+          +                    .foregroundStyle(.white.opacity(0.85))
+          +                    .frame(maxWidth: .infinity, alignment: .leading)
+          +                    .lineLimit(2)
+          +            }
+          +
+          +            HStack(spacing: 10) {
+          +                actionButton(title: "存到相册", systemImage: "photo.badge.arrow.down", isLoading: isExporting) {
+          +                    Task { await exportToLibrary() }
+          +                }
+          +
+          +                if kind == .image || kind == .raw {
+          +                    actionButton(title: "编辑照片", systemImage: "crop.rotate") {
+          +                        isEditingPhoto = true
+          +                    }
+          +                } else if kind == .video {
+          +                    actionButton(title: "剪辑视频", systemImage: "scissors") {
+          +                        isEditingVideo = true
+          +                    }
+          +                }
+          +            }
+          +        }
+          +        .padding(.horizontal, 16)
+          +        .padding(.vertical, 12)
+          +        .background(.ultraThinMaterial)
+          +    }
+          +
+          +    private func actionButton(
+          +        title: String,
+          +        systemImage: String,
+          +        isLoading: Bool = false,
+          +        action: @escaping () -> Void
+          +    ) -> some View {
+          +        Button(action: action) {
+          +            HStack(spacing: 6) {
+          +                if isLoading {
+          +                    ProgressView().controlSize(.small).tint(.white)
+          +                } else {
+          +                    Image(systemName: systemImage)
+          +                }
+          +                Text(title)
+          +                    .font(.system(.footnote, design: .rounded).weight(.semibold))
+          +            }
+          +            .foregroundStyle(.white)
+          +            .frame(maxWidth: .infinity)
+          +            .padding(.vertical, 12)
+          +            .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+          +        }
+          +        .buttonStyle(.plain)
+          +        .disabled(isLoading)
+          +    }
+          +
+          +    // MARK: - 加载与动作
+          +
+          +    private func load() async {
+          +        isLoading = true
+          +        defer { isLoading = false }
+          +
+          +        switch kind {
+          +        case .image, .raw:
+          +            imageData = try? Data(contentsOf: seed.url)
+          +        case .video:
+          +            rebuildPlayer(url: seed.url)
+          +        case .unsupported:
+          +            break
+          +        }
+          +    }
+          +
+          +    private func rebuildPlayer(url: URL) {
+          +        player?.pause()
+          +        let newPlayer = AVPlayer(url: url)
+          +        player = newPlayer
+          +    }
+          +
+          +    @MainActor
+          +    private func exportToLibrary() async {
+          +        guard !isExporting else { return }
+          +        isExporting = true
+          +        defer { isExporting = false }
+          +
+          +        do {
+          +            try await MediaActionCenter.shared.exportToPhotoLibrary(url: editedPreviewURL ?? seed.url)
+          +            statusMessage = "已保存到系统相册。"
+          +            Haptics.notification(.success)
+          +        } catch {
+          +            let message = (error as? CameraAppError)?.errorDescription ?? error.localizedDescription
+          +            statusMessage = "保存到相册失败：\(message)"
+          +            Haptics.notification(.error)
+          +        }
+          +    }
+          +}
+          +
+          +/// 支持双指缩放、拖动、双击复位的图片预览。
+          +private struct ZoomablePhotoView: View {
+          +    let image: UIImage
+          +
+          +    @State private var scale: CGFloat = 1
+          +    @State private var lastScale: CGFloat = 1
+          +    @State private var offset: CGSize = .zero
+          +    @State private var lastOffset: CGSize = .zero
+          +
+          +    var body: some View {
+          +        GeometryReader { proxy in
+          +            Image(uiImage: image)
+          +                .resizable()
+          +                .scaledToFit()
+          +                .frame(width: proxy.size.width, height: proxy.size.height)
+          +                .scaleEffect(scale)
+          +                .offset(offset)
+          +                .gesture(
+          +                    SimultaneousGesture(
+          +                        MagnificationGesture()
+          +                            .onChanged { value in
+          +                                scale = min(max(lastScale * value, 1), 6)
+          +                            }
+          +                            .onEnded { _ in
+          +                                lastScale = scale
+          +                            },
+          +                        DragGesture()
+          +                            .onChanged { value in
+          +                                offset = CGSize(
+          +                                    width: lastOffset.width + value.translation.width,
+          +                                    height: lastOffset.height + value.translation.height
+          +                                )
+          +                            }
+          +                            .onEnded { _ in
+          +                                lastOffset = offset
+          +                            }
+          +                    )
+          +                )
+          +                .onTapGesture(count: 2) {
+          +                    withAnimation(.easeOut(duration: 0.2)) {
+          +                        scale = 1
+          +                        lastScale = 1
+          +                        offset = .zero
+          +                        lastOffset = .zero
+          +                    }
+          +                }
+          +        }
+          +    }
+          +}
+          diff --git a/Features/MediaViewer/PhotoEditorView.swift b/Features/MediaViewer/PhotoEditorView.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..0cb46fcdeb37e84a91175943bb6394132fe43051
+          --- /dev/null
+          +++ b/Features/MediaViewer/PhotoEditorView.swift
+          @@ -0,0 +1,313 @@
+          +import SwiftUI
+          +#if canImport(UIKit)
+          +import UIKit
+          +#endif
+          +
+          +/// 照片编辑：裁剪比例 / 缩放平移 / 旋转 / 滤镜 / 亮度对比度饱和度。
+          +/// 交互参考 SwiftyCrop「视口 + 缩放 + 偏移换算裁剪框」的做法，纯 SwiftUI + Core Image 实现。
+          +struct PhotoEditorView: View {
+          +    let url: URL
+          +    let originalData: Data?
+          +    var onSaved: (URL) -> Void
+          +
+          +    @Environment(\.dismiss) private var dismiss
+          +
+          +    @State private var recipe = PhotoEditRecipe()
+          +    @State private var image: UIImage?
+          +    @State private var viewportSize: CGSize = .zero
+          +    @State private var isSaving = false
+          +    @State private var message: String?
+          +
+          +    @State private var dragStartOffset: CGSize = .zero
+          +    @State private var zoomStart: CGFloat = 1
+          +
+          +    var body: some View {
+          +        NavigationStack {
+          +            VStack(spacing: 14) {
+          +                canvas
+          +                    .padding(.horizontal, 12)
+          +
+          +                if let message {
+          +                    Text(message)
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.danger)
+          +                        .padding(.horizontal, 16)
+          +                        .frame(maxWidth: .infinity, alignment: .leading)
+          +                }
+          +
+          +                ScrollView {
+          +                    VStack(alignment: .leading, spacing: 16) {
+          +                        aspectRow
+          +                        filterRow
+          +
+          +                        VStack(alignment: .leading, spacing: 12) {
+          +                            sliderRow(title: "亮度", value: $recipe.brightness, range: -0.5 ... 0.5)
+          +                            sliderRow(title: "对比度", value: $recipe.contrast, range: 0.5 ... 1.6)
+          +                            sliderRow(title: "饱和度", value: $recipe.saturation, range: 0 ... 1.8)
+          +                        }
+          +                        .padding(.horizontal, 16)
+          +                    }
+          +                    .padding(.vertical, 8)
+          +                }
+          +            }
+          +            .background(AppTheme.canvas.ignoresSafeArea())
+          +            .navigationTitle("编辑照片")
+          +            .navigationBarTitleDisplayMode(.inline)
+          +            .toolbar {
+          +                ToolbarItem(placement: .navigationBarLeading) {
+          +                    Button("取消") { dismiss() }
+          +                }
+          +                ToolbarItem(placement: .navigationBarTrailing) {
+          +                    Button {
+          +                        Task { await save() }
+          +                    } label: {
+          +                        if isSaving {
+          +                            ProgressView().controlSize(.small)
+          +                        } else {
+          +                            Text("保存为副本").bold()
+          +                        }
+          +                    }
+          +                    .disabled(isSaving || image == nil)
+          +                }
+          +            }
+          +        }
+          +        .task { await loadImage() }
+          +    }
+          +
+          +    // MARK: - 画布
+          +
+          +    private var canvas: some View {
+          +        GeometryReader { proxy in
+          +            let rotated = rotatedSize
+          +            let aspect = recipe.cropAspect.ratio(for: rotated)
+          +            let fitted = Self.fittedSize(aspect: aspect, in: proxy.size)
+          +
+          +            ZStack {
+          +                Color.black
+          +
+          +                if let image {
+          +                    Image(uiImage: image)
+          +                        .resizable()
+          +                        .scaledToFill()
+          +                        .frame(width: fitted.width, height: fitted.height)
+          +                        .scaleEffect(recipe.zoom)
+          +                        .rotationEffect(.degrees(Double(recipe.quarterTurns % 4) * 90))
+          +                        .offset(recipe.offset)
+          +                        .clipped()
+          +                } else {
+          +                    ProgressView()
+          +                }
+          +
+          +                Rectangle()
+          +                    .stroke(Color.white.opacity(0.85), lineWidth: 1)
+          +                    .allowsHitTesting(false)
+          +            }
+          +            .frame(width: fitted.width, height: fitted.height)
+          +            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          +            .contentShape(Rectangle())
+          +            .gesture(
+          +                SimultaneousGesture(
+          +                    MagnificationGesture()
+          +                        .onChanged { value in
+          +                            recipe.zoom = min(max(zoomStart * value, 1), 4)
+          +                        }
+          +                        .onEnded { _ in
+          +                            zoomStart = recipe.zoom
+          +                        },
+          +                    DragGesture()
+          +                        .onChanged { value in
+          +                            recipe.offset = CGSize(
+          +                                width: dragStartOffset.width + value.translation.width,
+          +                                height: dragStartOffset.height + value.translation.height
+          +                            )
+          +                        }
+          +                        .onEnded { _ in
+          +                            dragStartOffset = recipe.offset
+          +                        }
+          +                )
+          +            )
+          +            .task(id: fitted) {
+          +                viewportSize = fitted
+          +            }
+          +            .overlay(alignment: .bottomLeading) {
+          +                Text("拖动/双指缩放调整构图，空白处为最终裁剪区域")
+          +                    .font(.system(size: 10, design: .rounded))
+          +                    .foregroundStyle(.white.opacity(0.7))
+          +                    .padding(8)
+          +            }
+          +        }
+          +        .frame(height: 320)
+          +        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+          +    }
+          +
+          +    private var aspectRow: some View {
+          +        HStack(spacing: 8) {
+          +            ScrollView(.horizontal, showsIndicators: false) {
+          +                HStack(spacing: 8) {
+          +                    ForEach(PhotoCropAspect.allCases) { aspect in
+          +                        chip(
+          +                            title: aspect.title,
+          +                            isSelected: recipe.cropAspect == aspect
+          +                        ) {
+          +                            recipe.cropAspect = aspect
+          +                            recipe.offset = .zero
+          +                            dragStartOffset = .zero
+          +                            recipe.zoom = 1
+          +                            zoomStart = 1
+          +                        }
+          +                    }
+          +
+          +                    Button {
+          +                        recipe.quarterTurns += 1
+          +                    } label: {
+          +                        Image(systemName: "rotate.right")
+          +                            .font(.system(.footnote, design: .rounded).weight(.bold))
+          +                            .foregroundStyle(AppTheme.ink)
+          +                            .padding(.horizontal, 12)
+          +                            .padding(.vertical, 8)
+          +                            .background(AppTheme.surface, in: Capsule())
+          +                            .overlay(Capsule().stroke(AppTheme.border, lineWidth: 1))
+          +                    }
+          +                    .buttonStyle(.plain)
+          +                }
+          +                .padding(.horizontal, 16)
+          +            }
+          +        }
+          +    }
+          +
+          +    private var filterRow: some View {
+          +        ScrollView(.horizontal, showsIndicators: false) {
+          +            HStack(spacing: 8) {
+          +                ForEach(PhotoFilter.allCases) { filter in
+          +                    chip(title: filter.title, isSelected: recipe.filter == filter) {
+          +                        recipe.filter = filter
+          +                    }
+          +                }
+          +            }
+          +            .padding(.horizontal, 16)
+          +        }
+          +    }
+          +
+          +    private func chip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+          +        Button(action: action) {
+          +            Text(title)
+          +                .font(.system(.footnote, design: .rounded).weight(.semibold))
+          +                .foregroundStyle(isSelected ? AppTheme.surface : AppTheme.ink)
+          +                .padding(.horizontal, 14)
+          +                .padding(.vertical, 8)
+          +                .background(isSelected ? AppTheme.ink : AppTheme.surface, in: Capsule())
+          +                .overlay(Capsule().stroke(isSelected ? Color.clear : AppTheme.border, lineWidth: 1))
+          +        }
+          +        .buttonStyle(.plain)
+          +    }
+          +
+          +    private func sliderRow(title: String, value: Binding<CGFloat>, range: ClosedRange<CGFloat>) -> some View {
+          +        VStack(alignment: .leading, spacing: 6) {
+          +            HStack {
+          +                Text(title)
+          +                    .font(.system(.footnote, design: .rounded).weight(.semibold))
+          +                    .foregroundStyle(AppTheme.ink)
+          +                Spacer()
+          +                Text(String(format: "%.2f", Double(value.wrappedValue)))
+          +                    .font(.system(.caption, design: .monospaced))
+          +                    .foregroundStyle(AppTheme.inkMuted)
+          +            }
+          +
+          +            Slider(
+          +                value: Binding(
+          +                    get: { Double(value.wrappedValue) },
+          +                    set: { value.wrappedValue = CGFloat($0) }
+          +                ),
+          +                in: Double(range.lowerBound) ... Double(range.upperBound)
+          +            )
+          +            .tint(AppTheme.accentStrong)
+          +        }
+          +    }
+          +
+          +    // MARK: - 数据
+          +
+          +    private var rotatedSize: CGSize {
+          +        guard let image else { return CGSize(width: 1, height: 1) }
+          +        if recipe.quarterTurns % 2 == 0 {
+          +            return image.size
+          +        }
+          +        return CGSize(width: image.size.height, height: image.size.width)
+          +    }
+          +
+          +    private func loadImage() async {
+          +        guard image == nil else { return }
+          +
+          +        if let originalData, let decoded = UIImage(data: originalData) {
+          +            image = decoded
+          +            return
+          +        }
+          +
+          +        image = LocalMediaThumbnailService.fullImage(for: url)
+          +    }
+          +
+          +    @MainActor
+          +    private func save() async {
+          +        guard !isSaving else { return }
+          +        isSaving = true
+          +        message = nil
+          +        defer { isSaving = false }
+          +
+          +        let data = originalData ?? (try? Data(contentsOf: url))
+          +        guard let data else {
+          +            message = "读取原图失败。"
+          +            return
+          +        }
+          +
+          +        let recipeSnapshot = recipe
+          +        let viewport = viewportSize
+          +
+          +        let renderTask = Task.detached(priority: .userInitiated) { () -> Data? in
+          +            MediaEditService.renderPhoto(
+          +                originalData: data,
+          +                recipe: recipeSnapshot,
+          +                viewportSize: viewport
+          +            )
+          +        }
+          +        let rendered = await renderTask.value
+          +
+          +        guard let rendered else {
+          +            message = "渲染失败，请换一张图重试。"
+          +            return
+          +        }
+          +
+          +        let tempURL = FileManager.default.temporaryDirectory
+          +            .appendingPathComponent("edit-\(UUID().uuidString).jpg")
+          +
+          +        do {
+          +            try rendered.write(to: tempURL, options: .atomic)
+          +            let name = Self.editedName(basedOn: url.lastPathComponent)
+          +            let savedURL = try await MediaActionCenter.shared.saveEditedFile(
+          +                at: tempURL,
+          +                preferredName: name,
+          +                sourceIdentifier: url.lastPathComponent
+          +            )
+          +            onSaved(savedURL)
+          +            dismiss()
+          +        } catch {
+          +            message = "保存失败：\(error.localizedDescription)"
+          +        }
+          +    }
+          +
+          +    private static func editedName(basedOn fileName: String) -> String {
+          +        let base = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+          +        return "\(base)-编辑.jpg"
+          +    }
+          +
+          +    static func fittedSize(aspect: CGFloat, in bounds: CGSize) -> CGSize {
+          +        guard bounds.width > 1, bounds.height > 1 else { return CGSize(width: 1, height: 1) }
+          +        let boundAspect = bounds.width / bounds.height
+          +
+          +        if aspect > boundAspect {
+          +            let width = bounds.width
+          +            return CGSize(width: width, height: width / aspect)
+          +        }
+          +
+          +        let height = bounds.height
+          +        return CGSize(width: height * aspect, height: height)
+          +    }
+          +}
+          diff --git a/Features/MediaViewer/VideoTrimEditorView.swift b/Features/MediaViewer/VideoTrimEditorView.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..2c43f7ac99f9329a0e7a837f921751409316c1bd
+          --- /dev/null
+          +++ b/Features/MediaViewer/VideoTrimEditorView.swift
+          @@ -0,0 +1,168 @@
+          +import AVKit
+          +import SwiftUI
+          +
+          +/// 视频剪辑：拖动起止点裁剪，实时预览，导出为新副本。
+          +/// 导出走 AVAssetExportSession 的 timeRange（系统能力），不引入第三方依赖。
+          +struct VideoTrimEditorView: View {
+          +    let url: URL
+          +    var onSaved: (URL) -> Void
+          +
+          +    @Environment(\.dismiss) private var dismiss
+          +
+          +    @State private var player: AVPlayer?
+          +    @State private var duration: Double = 0
+          +    @State private var startSeconds: Double = 0
+          +    @State private var endSeconds: Double = 0
+          +    @State private var isExporting = false
+          +    @State private var message: String?
+          +    @State private var previewTask: Task<Void, Never>?
+          +
+          +    var body: some View {
+          +        NavigationStack {
+          +            VStack(spacing: 16) {
+          +                if let player {
+          +                    VideoPlayer(player: player)
+          +                        .frame(height: 260)
+          +                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+          +                        .padding(.horizontal, 12)
+          +                } else {
+          +                    ProgressView()
+          +                        .frame(height: 260)
+          +                }
+          +
+          +                VStack(alignment: .leading, spacing: 14) {
+          +                    Text("裁剪区间 \(Self.durationText(startSeconds)) → \(Self.durationText(endSeconds))")
+          +                        .font(.system(.footnote, design: .rounded).weight(.semibold))
+          +                        .foregroundStyle(AppTheme.ink)
+          +
+          +                    VStack(alignment: .leading, spacing: 6) {
+          +                        Text("起点")
+          +                            .font(.system(.caption, design: .rounded))
+          +                            .foregroundStyle(AppTheme.inkMuted)
+          +                        Slider(
+          +                            value: $startSeconds,
+          +                            in: 0 ... max(duration - 0.2, 0.2)
+          +                        )
+          +                        .tint(AppTheme.accentStrong)
+          +                        .onChange(of: startSeconds) { newValue in
+          +                            if endSeconds < newValue + 0.2 {
+          +                                endSeconds = min(newValue + 0.2, duration)
+          +                            }
+          +                            seekPreview()
+          +                        }
+          +                    }
+          +
+          +                    VStack(alignment: .leading, spacing: 6) {
+          +                        Text("终点")
+          +                            .font(.system(.caption, design: .rounded))
+          +                            .foregroundStyle(AppTheme.inkMuted)
+          +                        Slider(
+          +                            value: $endSeconds,
+          +                            in: min(0.2, duration) ... max(duration, 0.2)
+          +                        )
+          +                        .tint(AppTheme.accentStrong)
+          +                        .onChange(of: endSeconds) { newValue in
+          +                            if newValue < startSeconds + 0.2 {
+          +                                startSeconds = max(newValue - 0.2, 0)
+          +                            }
+          +                            seekPreview()
+          +                        }
+          +                    }
+          +
+          +                    Text("裁剪长度 \(Self.durationText(max(endSeconds - startSeconds, 0)))")
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +
+          +                    if let message {
+          +                        Text(message)
+          +                            .font(.system(.caption, design: .rounded))
+          +                            .foregroundStyle(AppTheme.danger)
+          +                    }
+          +                }
+          +                .padding(.horizontal, 18)
+          +
+          +                Spacer(minLength: 0)
+          +            }
+          +            .background(AppTheme.canvas.ignoresSafeArea())
+          +            .navigationTitle("剪辑视频")
+          +            .navigationBarTitleDisplayMode(.inline)
+          +            .toolbar {
+          +                ToolbarItem(placement: .navigationBarLeading) {
+          +                    Button("取消") { dismiss() }
+          +                }
+          +                ToolbarItem(placement: .navigationBarTrailing) {
+          +                    Button {
+          +                        Task { await export() }
+          +                    } label: {
+          +                        if isExporting {
+          +                            ProgressView().controlSize(.small)
+          +                        } else {
+          +                            Text("导出副本").bold()
+          +                        }
+          +                    }
+          +                    .disabled(isExporting || duration <= 0.3)
+          +                }
+          +            }
+          +        }
+          +        .task { await loadDuration() }
+          +        .onDisappear {
+          +            previewTask?.cancel()
+          +            player?.pause()
+          +        }
+          +    }
+          +
+          +    private func loadDuration() async {
+          +        guard player == nil else { return }
+          +
+          +        let seconds = LocalMediaThumbnailService.videoDurationSeconds(for: url) ?? 0
+          +        duration = seconds
+          +        startSeconds = 0
+          +        endSeconds = max(seconds, 0.2)
+          +        player = AVPlayer(url: url)
+          +    }
+          +
+          +    /// 拖动时把播放头定位到起点，方便确认画面。
+          +    private func seekPreview() {
+          +        guard let player else { return }
+          +        previewTask?.cancel()
+          +        previewTask = Task {
+          +            let time = CMTime(seconds: startSeconds, preferredTimescale: 600)
+          +            _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+          +        }
+          +    }
+          +
+          +    static func durationText(_ seconds: Double) -> String {
+          +        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+          +        let total = Int(seconds.rounded())
+          +        return String(format: "%d:%02d", total / 60, total % 60)
+          +    }
+          +
+          +    @MainActor
+          +    private func export() async {
+          +        guard !isExporting else { return }
+          +        isExporting = true
+          +        message = nil
+          +        defer { isExporting = false }
+          +
+          +        do {
+          +            let trimmedURL = try await MediaEditService.exportTrimmedVideo(
+          +                from: url,
+          +                startSeconds: startSeconds,
+          +                endSeconds: endSeconds
+          +            )
+          +
+          +            let base = url.deletingPathExtension().lastPathComponent
+          +            let savedURL = try await MediaActionCenter.shared.saveEditedFile(
+          +                at: trimmedURL,
+          +                preferredName: "\(base)-剪辑.mp4",
+          +                sourceIdentifier: url.lastPathComponent
+          +            )
+          +
+          +            onSaved(savedURL)
+          +            Haptics.notification(.success)
+          +            dismiss()
+          +        } catch {
+          +            message = "导出失败：\(error.localizedDescription)"
+          +        }
+          +    }
+          +}
           diff --git a/Features/RemoteControl/RemoteControlView.swift b/Features/RemoteControl/RemoteControlView.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..5606005a789f81712311cc25405c2216fbf3a141
+          index 0000000000000000000000000000000000000000..94e90c3985b2a520ceb20d7f42b42103146bda1b
           --- /dev/null
           +++ b/Features/RemoteControl/RemoteControlView.swift
-          @@ -0,0 +1,340 @@
+          @@ -0,0 +1,436 @@
           +import SwiftUI
           +#if canImport(UIKit)
           +import UIKit
@@ -1657,6 +2689,8 @@ jobs:
           +struct RemoteControlView: View {
           +    @ObservedObject var viewModel: RemoteControlViewModel
           +    @ObservedObject var connectionViewModel: ConnectionViewModel
+          +
+          +    @State private var capturedSeed: MediaPreviewSeed?
           +
           +    var body: some View {
           +        ScrollView {
@@ -1682,12 +2716,19 @@ jobs:
           +        .navigationBarTitleDisplayMode(.inline)
           +        .task {
           +            await viewModel.refreshIfNeeded()
+          +            await viewModel.autoStartLiveViewIfNeeded()
           +        }
           +        .onChange(of: connectionViewModel.activeSession?.id) { _ in
-          +            Task { await viewModel.refreshIfNeeded() }
+          +            Task {
+          +                await viewModel.refreshIfNeeded()
+          +                await viewModel.autoStartLiveViewIfNeeded()
+          +            }
           +        }
           +        .onDisappear {
           +            Task { await viewModel.stopLiveView() }
+          +        }
+          +        .fullScreenCover(item: $capturedSeed) { seed in
+          +            MediaViewerView(seed: seed)
           +        }
           +    }
           +
@@ -1753,7 +2794,7 @@ jobs:
           +        CustomCard(title: "实时取景") {
           +            ZStack {
           +                RoundedRectangle(cornerRadius: 16, style: .continuous)
-          +                    .fill(AppTheme.surfaceMuted)
+          +                    .fill(Color.black)
           +
           +                if let data = viewModel.liveViewImageData, let image = UIImage(data: data) {
           +                    Image(uiImage: image)
@@ -1764,29 +2805,99 @@ jobs:
           +                    VStack(spacing: 8) {
           +                        Image(systemName: viewModel.isLiveViewActive ? "hourglass" : "video.slash")
           +                            .font(.system(.title2, design: .rounded))
-          +                            .foregroundStyle(AppTheme.inkMuted)
-          +                        Text(viewModel.isLiveViewActive ? "等待画面…" : "尚未开启实时取景")
+          +                            .foregroundStyle(.white.opacity(0.7))
+          +                        Text(viewModel.isLiveViewActive ? "等待相机画面…" : "尚未开启实时取景")
           +                            .font(.system(.footnote, design: .rounded))
-          +                            .foregroundStyle(AppTheme.inkMuted)
+          +                            .foregroundStyle(.white.opacity(0.75))
           +                    }
           +                }
-          +            }
-          +            .frame(height: 220)
           +
-          +            if viewModel.canLiveView {
+          +                if viewModel.isLiveViewActive {
+          +                    VStack {
+          +                        HStack {
+          +                            liveBadge
+          +                            Spacer()
+          +                            if viewModel.liveViewFPS > 0 {
+          +                                Text(String(format: "%.1f fps", viewModel.liveViewFPS))
+          +                                    .font(.system(size: 10, design: .monospaced).weight(.semibold))
+          +                                    .foregroundStyle(.white)
+          +                                    .padding(.horizontal, 8)
+          +                                    .padding(.vertical, 4)
+          +                                    .background(Color.black.opacity(0.45), in: Capsule())
+          +                            }
+          +                        }
+          +                        Spacer()
+          +                    }
+          +                    .padding(10)
+          +                }
+          +            }
+          +            .frame(height: 260)
+          +            .contentShape(Rectangle())
+          +            .onTapGesture {
+          +                guard viewModel.isLiveViewActive else { return }
+          +                Task { await viewModel.focus() }
+          +            }
+          +
+          +            if let hint = viewModel.liveViewHint, viewModel.liveViewImageData == nil {
+          +                Text(hint)
+          +                    .font(.system(.caption2, design: .rounded))
+          +                    .foregroundStyle(AppTheme.danger)
+          +                    .fixedSize(horizontal: false, vertical: true)
+          +            }
+          +
+          +            HStack(spacing: 8) {
           +                SecondaryActionButton(
           +                    title: viewModel.isLiveViewActive ? "停止取景" : "开启取景",
           +                    systemImage: viewModel.isLiveViewActive ? "stop.circle" : "video"
           +                ) {
           +                    Task { await viewModel.toggleLiveView() }
           +                }
-          +            } else {
-          +                Text("这台相机没有暴露 Nikon 实时取景操作（0x9201 / 0x9203），无法在 App 里预览画面。")
-          +                    .font(.system(.footnote, design: .rounded))
-          +                    .foregroundStyle(AppTheme.inkMuted)
-          +                    .fixedSize(horizontal: false, vertical: true)
+          +
+          +                SecondaryActionButton(
+          +                    title: "对焦",
+          +                    systemImage: "scope",
+          +                    isEnabled: viewModel.isLiveViewActive && !viewModel.isFocusing
+          +                ) {
+          +                    Task { await viewModel.focus() }
+          +                }
           +            }
+          +
+          +            HStack(spacing: 8) {
+          +                SecondaryActionButton(
+          +                    title: "存当前画面",
+          +                    systemImage: "square.and.arrow.down",
+          +                    isEnabled: viewModel.liveViewImageData != nil
+          +                ) {
+          +                    Task { await viewModel.saveCurrentLiveViewFrame() }
+          +                }
+          +
+          +                Toggle(isOn: $viewModel.autoStartLiveView) {
+          +                    Text("进入页面自动取景")
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.ink)
+          +                }
+          +                .tint(AppTheme.accentStrong)
+          +            }
+          +
+          +            Text("点画面任意位置 = 让相机对焦；取景画面来自相机 0x9201/0x9203，若相机处于“取景器优先/播放模式”会没有画面。")
+          +                .font(.system(.caption2, design: .rounded))
+          +                .foregroundStyle(AppTheme.inkMuted)
+          +                .fixedSize(horizontal: false, vertical: true)
           +        }
+          +    }
+          +
+          +    private var liveBadge: some View {
+          +        HStack(spacing: 5) {
+          +            Circle()
+          +                .fill(Color.red)
+          +                .frame(width: 7, height: 7)
+          +            Text("LIVE")
+          +                .font(.system(size: 10, design: .rounded).weight(.bold))
+          +                .foregroundStyle(.white)
+          +        }
+          +        .padding(.horizontal, 8)
+          +        .padding(.vertical, 4)
+          +        .background(Color.black.opacity(0.45), in: Capsule())
           +    }
           +
           +    private var shutterCard: some View {
@@ -1855,11 +2966,28 @@ jobs:
           +                .foregroundStyle(AppTheme.ink)
           +
           +            if let image = UIImage(data: photo.data) {
-          +                Image(uiImage: image)
-          +                    .resizable()
-          +                    .scaledToFit()
-          +                    .frame(maxHeight: 220)
-          +                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+          +                Button {
+          +                    if let url = viewModel.capturedPhotoFileURL {
+          +                        capturedSeed = MediaPreviewSeed(url: url, title: photo.fileName)
+          +                    }
+          +                } label: {
+          +                    ZStack(alignment: .bottomTrailing) {
+          +                        Image(uiImage: image)
+          +                            .resizable()
+          +                            .scaledToFit()
+          +                            .frame(maxHeight: 220)
+          +                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+          +
+          +                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+          +                            .font(.system(size: 12, weight: .bold))
+          +                            .foregroundStyle(.white)
+          +                            .padding(7)
+          +                            .background(Color.black.opacity(0.45), in: Circle())
+          +                            .padding(8)
+          +                    }
+          +                }
+          +                .buttonStyle(.plain)
+          +                .disabled(viewModel.capturedPhotoFileURL == nil)
           +            } else {
           +                Text("相机返回的不是可直接预览的格式，但文件已完整下载。")
           +                    .font(.system(.footnote, design: .rounded))
@@ -1982,10 +3110,10 @@ jobs:
           +}
           diff --git a/Features/RemoteControl/RemoteControlViewModel.swift b/Features/RemoteControl/RemoteControlViewModel.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..7a0eeb151f7c15c47a0d503e3b2dade1a35acb47
+          index 0000000000000000000000000000000000000000..a5e9fd9c444f2e3ea988801e3cc56e402a4351b0
           --- /dev/null
           +++ b/Features/RemoteControl/RemoteControlViewModel.swift
-          @@ -0,0 +1,307 @@
+          @@ -0,0 +1,385 @@
           +import Foundation
           +import SwiftUI
           +
@@ -2010,11 +3138,17 @@ jobs:
           +    @Published private(set) var snapshot = CameraRemoteControlSnapshot()
           +    @Published private(set) var liveViewImageData: Data?
           +    @Published private(set) var capturedPhoto: CameraCapturedPhoto?
+          +    @Published private(set) var capturedPhotoFileURL: URL?
           +    @Published private(set) var isLiveViewActive = false
           +    @Published private(set) var isCapturing = false
           +    @Published private(set) var isFocusing = false
           +    @Published private(set) var adjustableProperties: [AdjustableProperty] = []
           +    @Published var autoSaveCaptures = true
+          +    /// 进入遥控页且已连接时，自动开始实时取景。
+          +    @Published var autoStartLiveView = true
+          +    @Published private(set) var liveViewFrameCount = 0
+          +    @Published private(set) var liveViewFPS: Double = 0
+          +    @Published private(set) var liveViewHint: String?
           +    @Published private(set) var statusMessage = "连接相机后即可遥控拍摄。"
           +
           +    private let sessionCoordinator: CameraSessionCoordinator
@@ -2046,7 +3180,16 @@ jobs:
           +    }
           +
           +    var canLiveView: Bool {
-          +        isConnected && snapshot.supportsLiveView
+          +        isConnected && (snapshot.supportsLiveView || forceLiveViewAttemptVisible)
+          +    }
+          +
+          +    /// 相机没有上报 0x9201/0x9203 时，仍然给用户一个“手动尝试”的机会。
+          +    private var forceLiveViewAttemptVisible: Bool { isConnected }
+          +
+          +    /// 已连接就自动尝试开启实时取景（用户可以关掉这个开关）。
+          +    func autoStartLiveViewIfNeeded() async {
+          +        guard autoStartLiveView, isConnected, !isLiveViewActive, remoteTransport != nil else { return }
+          +        await startLiveView()
           +    }
           +
           +    func refreshIfNeeded() async {
@@ -2126,6 +3269,7 @@ jobs:
           +        do {
           +            let photo = try await transport.captureRemotePhoto(autofocus: true)
           +            capturedPhoto = photo
+          +            capturedPhotoFileURL = try? persistCapturedPhotoLocally(photo)
           +            statusMessage = "拍摄成功：\(photo.fileName)（\(Self.formattedSize(photo.data.count))）"
           +            Haptics.notification(.success)
           +
@@ -2181,15 +3325,19 @@ jobs:
           +        guard !isLiveViewActive else { return }
           +
           +        statusMessage = "正在开启实时取景…"
+          +        liveViewHint = nil
           +
           +        do {
           +            try await transport.beginRemoteLiveView()
           +            isLiveViewActive = true
-          +            statusMessage = "实时取景已开启。"
+          +            liveViewFrameCount = 0
+          +            liveViewFPS = 0
+          +            statusMessage = "实时取景已开启，画面会持续刷新。"
           +            startLiveViewLoop(transport: transport)
           +        } catch {
           +            let message = shell.userFacingMessage(for: error)
           +            statusMessage = message
+          +            liveViewHint = message
           +            shell.showAlert(title: "实时取景失败", message: message)
           +        }
           +    }
@@ -2198,11 +3346,33 @@ jobs:
           +        liveViewTask?.cancel()
           +        liveViewTask = nil
           +        isLiveViewActive = false
+          +        liveViewFPS = 0
           +
           +        await remoteTransport?.endRemoteLiveView()
           +
           +        if let message {
           +            statusMessage = message
+          +        }
+          +    }
+          +
+          +    /// 把当前实时取景的一帧保存到系统相册，方便留一张“取景截图”。
+          +    func saveCurrentLiveViewFrame() async {
+          +        guard let data = liveViewImageData else {
+          +            shell.showAlert(title: "还没有画面", message: "先开启实时取景，等画面出现后再保存。")
+          +            return
+          +        }
+          +
+          +        let url = FileManager.default.temporaryDirectory
+          +            .appendingPathComponent("liveview-\(Int(Date().timeIntervalSince1970)).jpg")
+          +
+          +        do {
+          +            try data.write(to: url, options: .atomic)
+          +            try await photoLibraryExportService.exportFile(at: url)
+          +            try? FileManager.default.removeItem(at: url)
+          +            statusMessage = "已把当前画面保存到系统相册。"
+          +            Haptics.notification(.success)
+          +        } catch {
+          +            statusMessage = shell.userFacingMessage(for: error)
           +        }
           +    }
           +
@@ -2256,26 +3426,62 @@ jobs:
           +    private func startLiveViewLoop(transport: any CameraRemoteControlling) {
           +        liveViewTask?.cancel()
           +        liveViewTask = Task { [weak self] in
+          +            var consecutiveErrors = 0
+          +            var lastFrameDate = Date()
+          +            var framesSinceSample = 0
+          +
           +            while !Task.isCancelled {
           +                guard let self else { return }
           +
           +                do {
           +                    if let frame = try await transport.remoteLiveViewFrame() {
           +                        self.liveViewImageData = frame
+          +                        self.liveViewFrameCount += 1
+          +                        consecutiveErrors = 0
+          +                        framesSinceSample += 1
+          +
+          +                        let now = Date()
+          +                        let elapsed = now.timeIntervalSince(lastFrameDate)
+          +                        if elapsed >= 1 {
+          +                            self.liveViewFPS = Double(framesSinceSample) / elapsed
+          +                            framesSinceSample = 0
+          +                            lastFrameDate = now
+          +                        }
           +                    }
           +                } catch {
+          +                    consecutiveErrors += 1
+          +                    let message = self.shell.userFacingMessage(for: error)
+          +                    self.liveViewHint = message
+          +
+          +                    // 相机短暂忙或取景被系统打断时，先自动重开一次，仍失败才停止。
+          +                    if consecutiveErrors == 1 || consecutiveErrors == 2 {
+          +                        try? await transport.beginRemoteLiveView()
+          +                        try? await Task.sleep(nanoseconds: 250_000_000)
+          +                        continue
+          +                    }
+          +
           +                    self.liveViewImageData = nil
-          +                    await self.stopLiveView(message: "实时取景已中断：\(self.shell.userFacingMessage(for: error))")
+          +                    await self.stopLiveView(message: "实时取景已中断：\(message)")
           +                    return
           +                }
           +
-          +                try? await Task.sleep(nanoseconds: 140_000_000)
+          +                try? await Task.sleep(nanoseconds: 90_000_000)
           +            }
           +        }
           +    }
           +
-          +    private func temporaryFileURL(for photo: CameraCapturedPhoto) throws -> URL {
+          +    /// 把遥控拍摄结果落到临时文件，供全屏预览与编辑使用。
+          +    private func persistCapturedPhotoLocally(_ photo: CameraCapturedPhoto) throws -> URL {
           +        let ext = (photo.fileName as NSString).pathExtension.isEmpty
+          +            ? "jpg"
+          +            : (photo.fileName as NSString).pathExtension
+          +        let url = FileManager.default.temporaryDirectory
+          +            .appendingPathComponent("preview-\(photo.handle).\(ext)")
+          +        try photo.data.write(to: url, options: .atomic)
+          +        return url
+          +    }
+          +
+          +    private func temporaryFileURL(for photo: CameraCapturedPhoto) throws -> URL {        let ext = (photo.fileName as NSString).pathExtension.isEmpty
           +            ? "jpg"
           +            : (photo.fileName as NSString).pathExtension
           +        let url = FileManager.default.temporaryDirectory
@@ -2529,7 +3735,7 @@ jobs:
           +</plist>
           diff --git a/Services/CameraRemoteControlling.swift b/Services/CameraRemoteControlling.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..d6f6f1a85b1253ae4679481d300ff570a3cda835
+          index 0000000000000000000000000000000000000000..f98ac62a1527e922fb8f40f2074b60ea0519a7a4
           --- /dev/null
           +++ b/Services/CameraRemoteControlling.swift
           @@ -0,0 +1,217 @@
@@ -2583,7 +3789,7 @@ jobs:
           +            supportsCapture: operations.contains(PTPOperationCode.nikonInitiateCaptureRecInMedia.rawValue)
           +                || operations.contains(PTPOperationCode.initiateCapture.rawValue),
           +            supportsLiveView: operations.contains(PTPOperationCode.nikonStartLiveView.rawValue)
-          +                && operations.contains(PTPOperationCode.nikonGetLiveViewImage.rawValue),
+          +                || operations.contains(PTPOperationCode.nikonGetLiveViewImage.rawValue),
           +            supportsAutofocus: operations.contains(PTPOperationCode.nikonAfDrive.rawValue)
           +                || operations.contains(PTPOperationCode.nikonInitiateCaptureRecInMedia.rawValue),
           +            supportedOperations: operations
@@ -2750,6 +3956,567 @@ jobs:
           +        }
           +    }
           +}
+          diff --git a/Services/DownloadStore.swift b/Services/DownloadStore.swift
+          index 12cf12bf99c79b7c4b7b9c05abe2a0a222e65051..31f38c17a9daa35171993b3bd1a78525ba053f2b 100644
+          --- a/Services/DownloadStore.swift
+          +++ b/Services/DownloadStore.swift
+          @@ -1,242 +1,278 @@
+          -import Foundation
+          -
+          -actor DownloadStore {
+          -    private static let manifestFileName = "downloads-manifest.json"
+          -    private static let queueManifestFileName = "download-jobs.json"
+          -
+          -    private let fileManager: FileManager
+          -    private let rootDirectory: URL
+          -
+          -    init(fileManager: FileManager = .default, rootDirectory: URL? = nil) {
+          -        self.fileManager = fileManager
+          -        if let rootDirectory {
+          -            self.rootDirectory = rootDirectory
+          -        } else {
+          -            let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
+          -            self.rootDirectory = documents.appendingPathComponent("Nikon Connect", isDirectory: true)
+          -        }
+          -    }
+          -
+          -    func downloadsDirectoryURL() throws -> URL {
+          -        let url = rootDirectory.appendingPathComponent("Downloads", isDirectory: true)
+          -        try ensureDirectoryExists(at: url)
+          -        return url
+          -    }
+          -
+          -    func listRecords() throws -> [DownloadRecord] {
+          -        let manifest = try loadManifest()
+          -        return manifest.sorted { $0.completedAt > $1.completedAt }
+          -    }
+          -
+          -    func store(data: Data, from asset: PhotoAsset) throws -> DownloadRecord {
+          -        let directory = try downloadsDirectoryURL()
+          -        let destination = uniqueDestinationURL(in: directory, fileName: asset.fileName)
+          -
+          -        do {
+          -            try data.write(to: destination, options: .atomic)
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure(error.localizedDescription)
+          -        }
+          -
+          -        let record = DownloadRecord(
+          -            sourceAssetIdentifier: asset.remoteIdentifier,
+          -            fileName: destination.lastPathComponent,
+          -            savedURL: destination,
+          -            byteSize: Int64(data.count),
+          -            exportedToPhotoLibrary: false
+          -        )
+          -
+          -        var manifest = try loadManifest()
+          -        manifest.append(record)
+          -        try saveManifest(manifest)
+          -        return record
+          -    }
+          -
+          -    func loadDownloadJobs() throws -> DownloadQueueState {
+          -        try loadQueueState()
+          -    }
+          -
+          -    func saveDownloadQueueState(_ state: DownloadQueueState) throws {
+          -        try saveQueueState(state)
+          -    }
+          -
+          -    func upsertDownloadJob(
+          -        _ job: DownloadJob,
+          -        queueStatus: DownloadQueueStatus,
+          -        activeJobID: UUID?
+          -    ) throws -> DownloadQueueState {
+          -        var state = try loadQueueState()
+          -        if let index = state.jobs.firstIndex(where: { $0.id == job.id }) {
+          -            state.jobs[index] = job
+          -        } else {
+          -            state.jobs.append(job)
+          -        }
+          -        state.activeJobID = activeJobID
+          -        state.status = queueStatus
+          -        try saveQueueState(state)
+          -        return state
+          -    }
+          -
+          -    func removeDownloadJobs(
+          -        ids: [UUID],
+          -        queueStatus: DownloadQueueStatus,
+          -        activeJobID: UUID?
+          -    ) throws -> DownloadQueueState {
+          -        var state = try loadQueueState()
+          -        state.jobs.removeAll { ids.contains($0.id) }
+          -        state.activeJobID = activeJobID
+          -        state.status = state.jobs.contains(where: { !$0.status.isTerminal }) ? queueStatus : .idle
+          -        try saveQueueState(state)
+          -        return state
+          -    }
+          -
+          -    func markInterruptedRunningJobs(reason: String?) throws -> DownloadQueueState {
+          -        var state = try loadQueueState()
+          -        let now = Date()
+          -        var didInterruptRunningJob = false
+          -        state.jobs = state.jobs.map { job in
+          -            guard job.status == .running else {
+          -                return job
+          -            }
+          -
+          -            var updatedJob = job
+          -            updatedJob.status = .interrupted
+          -            updatedJob.updatedAt = now
+          -            updatedJob.errorMessage = reason
+          -            didInterruptRunningJob = true
+          -            return updatedJob
+          -        }
+          -
+          -        if didInterruptRunningJob {
+          -            state.activeJobID = nil
+          -            state.status = state.jobs.contains(where: { !$0.status.isTerminal }) ? .interrupted : .idle
+          -        } else if !state.jobs.contains(where: { !$0.status.isTerminal }) {
+          -            state.activeJobID = nil
+          -            state.status = .idle
+          -        }
+          -
+          -        try saveQueueState(state)
+          -        return state
+          -    }
+          -
+          -    func storeDownloadedFile(at sourceURL: URL, from asset: PhotoAsset) throws -> DownloadRecord {
+          -        let directory = try downloadsDirectoryURL()
+          -        let destination = uniqueDestinationURL(in: directory, fileName: asset.fileName)
+          -
+          -        do {
+          -            try fileManager.moveItem(at: sourceURL, to: destination)
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure("无法移动下载文件：\(error.localizedDescription)")
+          -        }
+          -
+          -        let byteSize: Int64
+          -        do {
+          -            let attributes = try fileManager.attributesOfItem(atPath: destination.path)
+          -            byteSize = (attributes[.size] as? NSNumber)?.int64Value ?? Int64(asset.byteSize)
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure("无法读取下载文件大小：\(error.localizedDescription)")
+          -        }
+          -
+          -        let record = DownloadRecord(
+          -            sourceAssetIdentifier: asset.remoteIdentifier,
+          -            fileName: destination.lastPathComponent,
+          -            savedURL: destination,
+          -            byteSize: byteSize,
+          -            exportedToPhotoLibrary: false
+          -        )
+          -
+          -        var manifest = try loadManifest()
+          -        manifest.append(record)
+          -        try saveManifest(manifest)
+          -        return record
+          -    }
+          -
+          -    func markExported(recordID: UUID) throws -> DownloadRecord {
+          -        var manifest = try loadManifest()
+          -        guard let index = manifest.firstIndex(where: { $0.id == recordID }) else {
+          -            throw CameraAppError.fileSystemFailure("找不到下载记录。")
+          -        }
+          -
+          -        manifest[index].exportedToPhotoLibrary = true
+          -        try saveManifest(manifest)
+          -        return manifest[index]
+          -    }
+          -
+          -    private func manifestURL() throws -> URL {
+          -        try downloadsDirectoryURL().appendingPathComponent(Self.manifestFileName)
+          -    }
+          -
+          -    private func queueManifestURL() throws -> URL {
+          -        try downloadsDirectoryURL().appendingPathComponent(Self.queueManifestFileName)
+          -    }
+          -
+          -    private func ensureDirectoryExists(at url: URL) throws {
+          -        do {
+          -            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure(error.localizedDescription)
+          -        }
+          -    }
+          -
+          -    private func uniqueDestinationURL(in directory: URL, fileName: String) -> URL {
+          -        let baseName = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+          -        let ext = URL(fileURLWithPath: fileName).pathExtension
+          -        var candidate = directory.appendingPathComponent(fileName)
+          -        var index = 2
+          -
+          -        while fileManager.fileExists(atPath: candidate.path) {
+          -            let nextName = ext.isEmpty ? "\(baseName)-\(index)" : "\(baseName)-\(index).\(ext)"
+          -            candidate = directory.appendingPathComponent(nextName)
+          -            index += 1
+          -        }
+          -
+          -        return candidate
+          -    }
+          -
+          -    private func loadManifest() throws -> [DownloadRecord] {
+          -        let url = try manifestURL()
+          -        guard fileManager.fileExists(atPath: url.path) else { return [] }
+          -
+          -        do {
+          -            let data = try Data(contentsOf: url)
+          -            let records = try JSONDecoder().decode([DownloadRecord].self, from: data)
+          -            return records.filter { fileManager.fileExists(atPath: $0.savedURL.path) }
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure("无法读取下载清单：\(error.localizedDescription)")
+          -        }
+          -    }
+          -
+          -    private func saveManifest(_ records: [DownloadRecord]) throws {
+          -        let url = try manifestURL()
+          -
+          -        do {
+          -            let data = try JSONEncoder().encode(records)
+          -            try data.write(to: url, options: .atomic)
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure("无法写入下载清单：\(error.localizedDescription)")
+          -        }
+          -    }
+          -
+          -    private func loadQueueState() throws -> DownloadQueueState {
+          -        let url = try queueManifestURL()
+          -        guard fileManager.fileExists(atPath: url.path) else { return DownloadQueueState() }
+          -
+          -        do {
+          -            let data = try Data(contentsOf: url)
+          -            return try JSONDecoder().decode(DownloadQueueState.self, from: data)
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure("无法读取下载队列：\(error.localizedDescription)")
+          -        }
+          -    }
+          -
+          -    private func saveQueueState(_ state: DownloadQueueState) throws {
+          -        let url = try queueManifestURL()
+          -
+          -        do {
+          -            let data = try JSONEncoder().encode(state)
+          -            try data.write(to: url, options: .atomic)
+          -        } catch {
+          -            throw CameraAppError.fileSystemFailure("无法写入下载队列：\(error.localizedDescription)")
+          -        }
+          -    }
+          -}
+          +import Foundation
+          +
+          +actor DownloadStore {
+          +    private static let manifestFileName = "downloads-manifest.json"
+          +    private static let queueManifestFileName = "download-jobs.json"
+          +
+          +    private let fileManager: FileManager
+          +    private let rootDirectory: URL
+          +
+          +    init(fileManager: FileManager = .default, rootDirectory: URL? = nil) {
+          +        self.fileManager = fileManager
+          +        if let rootDirectory {
+          +            self.rootDirectory = rootDirectory
+          +        } else {
+          +            let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
+          +            self.rootDirectory = documents.appendingPathComponent("Nikon Connect", isDirectory: true)
+          +        }
+          +    }
+          +
+          +    func downloadsDirectoryURL() throws -> URL {
+          +        let url = rootDirectory.appendingPathComponent("Downloads", isDirectory: true)
+          +        try ensureDirectoryExists(at: url)
+          +        return url
+          +    }
+          +
+          +    func listRecords() throws -> [DownloadRecord] {
+          +        let manifest = try loadManifest()
+          +        return manifest.sorted { $0.completedAt > $1.completedAt }
+          +    }
+          +
+          +    func store(data: Data, from asset: PhotoAsset) throws -> DownloadRecord {
+          +        let directory = try downloadsDirectoryURL()
+          +        let destination = uniqueDestinationURL(in: directory, fileName: asset.fileName)
+          +
+          +        do {
+          +            try data.write(to: destination, options: .atomic)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure(error.localizedDescription)
+          +        }
+          +
+          +        let record = DownloadRecord(
+          +            sourceAssetIdentifier: asset.remoteIdentifier,
+          +            fileName: destination.lastPathComponent,
+          +            savedURL: destination,
+          +            byteSize: Int64(data.count),
+          +            exportedToPhotoLibrary: false
+          +        )
+          +
+          +        var manifest = try loadManifest()
+          +        manifest.append(record)
+          +        try saveManifest(manifest)
+          +        return record
+          +    }
+          +
+          +    func loadDownloadJobs() throws -> DownloadQueueState {
+          +        try loadQueueState()
+          +    }
+          +
+          +    func saveDownloadQueueState(_ state: DownloadQueueState) throws {
+          +        try saveQueueState(state)
+          +    }
+          +
+          +    func upsertDownloadJob(
+          +        _ job: DownloadJob,
+          +        queueStatus: DownloadQueueStatus,
+          +        activeJobID: UUID?
+          +    ) throws -> DownloadQueueState {
+          +        var state = try loadQueueState()
+          +        if let index = state.jobs.firstIndex(where: { $0.id == job.id }) {
+          +            state.jobs[index] = job
+          +        } else {
+          +            state.jobs.append(job)
+          +        }
+          +        state.activeJobID = activeJobID
+          +        state.status = queueStatus
+          +        try saveQueueState(state)
+          +        return state
+          +    }
+          +
+          +    func removeDownloadJobs(
+          +        ids: [UUID],
+          +        queueStatus: DownloadQueueStatus,
+          +        activeJobID: UUID?
+          +    ) throws -> DownloadQueueState {
+          +        var state = try loadQueueState()
+          +        state.jobs.removeAll { ids.contains($0.id) }
+          +        state.activeJobID = activeJobID
+          +        state.status = state.jobs.contains(where: { !$0.status.isTerminal }) ? queueStatus : .idle
+          +        try saveQueueState(state)
+          +        return state
+          +    }
+          +
+          +    func markInterruptedRunningJobs(reason: String?) throws -> DownloadQueueState {
+          +        var state = try loadQueueState()
+          +        let now = Date()
+          +        var didInterruptRunningJob = false
+          +        state.jobs = state.jobs.map { job in
+          +            guard job.status == .running else {
+          +                return job
+          +            }
+          +
+          +            var updatedJob = job
+          +            updatedJob.status = .interrupted
+          +            updatedJob.updatedAt = now
+          +            updatedJob.errorMessage = reason
+          +            didInterruptRunningJob = true
+          +            return updatedJob
+          +        }
+          +
+          +        if didInterruptRunningJob {
+          +            state.activeJobID = nil
+          +            state.status = state.jobs.contains(where: { !$0.status.isTerminal }) ? .interrupted : .idle
+          +        } else if !state.jobs.contains(where: { !$0.status.isTerminal }) {
+          +            state.activeJobID = nil
+          +            state.status = .idle
+          +        }
+          +
+          +        try saveQueueState(state)
+          +        return state
+          +    }
+          +
+          +    func storeDownloadedFile(at sourceURL: URL, from asset: PhotoAsset) throws -> DownloadRecord {
+          +        let directory = try downloadsDirectoryURL()
+          +        let destination = uniqueDestinationURL(in: directory, fileName: asset.fileName)
+          +
+          +        do {
+          +            try fileManager.moveItem(at: sourceURL, to: destination)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法移动下载文件：\(error.localizedDescription)")
+          +        }
+          +
+          +        let byteSize: Int64
+          +        do {
+          +            let attributes = try fileManager.attributesOfItem(atPath: destination.path)
+          +            byteSize = (attributes[.size] as? NSNumber)?.int64Value ?? Int64(asset.byteSize)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法读取下载文件大小：\(error.localizedDescription)")
+          +        }
+          +
+          +        let record = DownloadRecord(
+          +            sourceAssetIdentifier: asset.remoteIdentifier,
+          +            fileName: destination.lastPathComponent,
+          +            savedURL: destination,
+          +            byteSize: byteSize,
+          +            exportedToPhotoLibrary: false
+          +        )
+          +
+          +        var manifest = try loadManifest()
+          +        manifest.append(record)
+          +        try saveManifest(manifest)
+          +        return record
+          +    }
+          +
+          +    /// 保存编辑后生成的新文件（裁剪/滤镜后的照片、裁剪后的视频），作为一条新的下载记录。
+          +    func storeEditedFile(
+          +        at sourceURL: URL,
+          +        preferredName: String,
+          +        sourceIdentifier: String
+          +    ) throws -> DownloadRecord {
+          +        let directory = try downloadsDirectoryURL()
+          +        let destination = uniqueDestinationURL(in: directory, fileName: preferredName)
+          +
+          +        do {
+          +            try fileManager.moveItem(at: sourceURL, to: destination)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法保存编辑结果：\(error.localizedDescription)")
+          +        }
+          +
+          +        let byteSize: Int64
+          +        do {
+          +            let attributes = try fileManager.attributesOfItem(atPath: destination.path)
+          +            byteSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法读取编辑结果大小：\(error.localizedDescription)")
+          +        }
+          +
+          +        let record = DownloadRecord(
+          +            sourceAssetIdentifier: sourceIdentifier,
+          +            fileName: destination.lastPathComponent,
+          +            savedURL: destination,
+          +            byteSize: byteSize,
+          +            exportedToPhotoLibrary: false
+          +        )
+          +
+          +        var manifest = try loadManifest()
+          +        manifest.append(record)
+          +        try saveManifest(manifest)
+          +        return record
+          +    }
+          +
+          +    func markExported(recordID: UUID) throws -> DownloadRecord {        var manifest = try loadManifest()
+          +        guard let index = manifest.firstIndex(where: { $0.id == recordID }) else {
+          +            throw CameraAppError.fileSystemFailure("找不到下载记录。")
+          +        }
+          +
+          +        manifest[index].exportedToPhotoLibrary = true
+          +        try saveManifest(manifest)
+          +        return manifest[index]
+          +    }
+          +
+          +    private func manifestURL() throws -> URL {
+          +        try downloadsDirectoryURL().appendingPathComponent(Self.manifestFileName)
+          +    }
+          +
+          +    private func queueManifestURL() throws -> URL {
+          +        try downloadsDirectoryURL().appendingPathComponent(Self.queueManifestFileName)
+          +    }
+          +
+          +    private func ensureDirectoryExists(at url: URL) throws {
+          +        do {
+          +            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure(error.localizedDescription)
+          +        }
+          +    }
+          +
+          +    private func uniqueDestinationURL(in directory: URL, fileName: String) -> URL {
+          +        let baseName = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+          +        let ext = URL(fileURLWithPath: fileName).pathExtension
+          +        var candidate = directory.appendingPathComponent(fileName)
+          +        var index = 2
+          +
+          +        while fileManager.fileExists(atPath: candidate.path) {
+          +            let nextName = ext.isEmpty ? "\(baseName)-\(index)" : "\(baseName)-\(index).\(ext)"
+          +            candidate = directory.appendingPathComponent(nextName)
+          +            index += 1
+          +        }
+          +
+          +        return candidate
+          +    }
+          +
+          +    private func loadManifest() throws -> [DownloadRecord] {
+          +        let url = try manifestURL()
+          +        guard fileManager.fileExists(atPath: url.path) else { return [] }
+          +
+          +        do {
+          +            let data = try Data(contentsOf: url)
+          +            let records = try JSONDecoder().decode([DownloadRecord].self, from: data)
+          +            return records.filter { fileManager.fileExists(atPath: $0.savedURL.path) }
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法读取下载清单：\(error.localizedDescription)")
+          +        }
+          +    }
+          +
+          +    private func saveManifest(_ records: [DownloadRecord]) throws {
+          +        let url = try manifestURL()
+          +
+          +        do {
+          +            let data = try JSONEncoder().encode(records)
+          +            try data.write(to: url, options: .atomic)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法写入下载清单：\(error.localizedDescription)")
+          +        }
+          +    }
+          +
+          +    private func loadQueueState() throws -> DownloadQueueState {
+          +        let url = try queueManifestURL()
+          +        guard fileManager.fileExists(atPath: url.path) else { return DownloadQueueState() }
+          +
+          +        do {
+          +            let data = try Data(contentsOf: url)
+          +            return try JSONDecoder().decode(DownloadQueueState.self, from: data)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法读取下载队列：\(error.localizedDescription)")
+          +        }
+          +    }
+          +
+          +    private func saveQueueState(_ state: DownloadQueueState) throws {
+          +        let url = try queueManifestURL()
+          +
+          +        do {
+          +            let data = try JSONEncoder().encode(state)
+          +            try data.write(to: url, options: .atomic)
+          +        } catch {
+          +            throw CameraAppError.fileSystemFailure("无法写入下载队列：\(error.localizedDescription)")
+          +        }
+          +    }
+          +}
+          diff --git a/Services/DownloadStoring.swift b/Services/DownloadStoring.swift
+          index 5fb99f57ad9aee4b901e8559b3d3ab8996b7137f..e820d12b8eb9bc6781e910b3a4f55964975c7ce5 100644
+          --- a/Services/DownloadStoring.swift
+          +++ b/Services/DownloadStoring.swift
+          @@ -1,15 +1,16 @@
+          -import Foundation
+          -
+          -protocol DownloadStoring: Sendable {
+          -    func downloadsDirectoryURL() async throws -> URL
+          -    func listRecords() async throws -> [DownloadRecord]
+          -    func loadDownloadJobs() async throws -> DownloadQueueState
+          -    func saveDownloadQueueState(_ state: DownloadQueueState) async throws
+          -    func upsertDownloadJob(_ job: DownloadJob, queueStatus: DownloadQueueStatus, activeJobID: UUID?) async throws -> DownloadQueueState
+          -    func removeDownloadJobs(ids: [UUID], queueStatus: DownloadQueueStatus, activeJobID: UUID?) async throws -> DownloadQueueState
+          -    func markInterruptedRunningJobs(reason: String?) async throws -> DownloadQueueState
+          -    func storeDownloadedFile(at sourceURL: URL, from asset: PhotoAsset) async throws -> DownloadRecord
+          -    func markExported(recordID: UUID) async throws -> DownloadRecord
+          -}
+          -
+          -extension DownloadStore: DownloadStoring {}
+          +import Foundation
+          +
+          +protocol DownloadStoring: Sendable {
+          +    func downloadsDirectoryURL() async throws -> URL
+          +    func listRecords() async throws -> [DownloadRecord]
+          +    func loadDownloadJobs() async throws -> DownloadQueueState
+          +    func saveDownloadQueueState(_ state: DownloadQueueState) async throws
+          +    func upsertDownloadJob(_ job: DownloadJob, queueStatus: DownloadQueueStatus, activeJobID: UUID?) async throws -> DownloadQueueState
+          +    func removeDownloadJobs(ids: [UUID], queueStatus: DownloadQueueStatus, activeJobID: UUID?) async throws -> DownloadQueueState
+          +    func markInterruptedRunningJobs(reason: String?) async throws -> DownloadQueueState
+          +    func storeDownloadedFile(at sourceURL: URL, from asset: PhotoAsset) async throws -> DownloadRecord
+          +    func storeEditedFile(at sourceURL: URL, preferredName: String, sourceIdentifier: String) async throws -> DownloadRecord
+          +    func markExported(recordID: UUID) async throws -> DownloadRecord
+          +}
+          +
+          +extension DownloadStore: DownloadStoring {}
           diff --git a/Services/ExperimentalNikonTransport.swift b/Services/ExperimentalNikonTransport.swift
           index 838a9867863896a26e8100d0614b4ad5471f0b83..e52657cd42daed7f81e22eaab75a79bb42e2fef3 100644
           --- a/Services/ExperimentalNikonTransport.swift
@@ -3103,6 +4870,397 @@ jobs:
           +            return CameraAppError.networkProbeFailed(ptpError.localizedDescription)
           +        default:
           +            return CameraAppError.networkProbeFailed(error.localizedDescription)
+          +        }
+          +    }
+          +}
+          diff --git a/Services/LocalMediaThumbnailService.swift b/Services/LocalMediaThumbnailService.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..dd2d14428882fe47f0b7d4716c66a5ec93046f70
+          --- /dev/null
+          +++ b/Services/LocalMediaThumbnailService.swift
+          @@ -0,0 +1,95 @@
+          +import AVFoundation
+          +import Foundation
+          +import ImageIO
+          +import UIKit
+          +import UniformTypeIdentifiers
+          +
+          +/// 本地下载目录里的照片/视频缩略图与元信息。全部走系统框架，不引入第三方依赖。
+          +enum LocalMediaThumbnailService {
+          +    /// 图片：用 ImageIO 直接降采样解码，既快又省内存。
+          +    static func thumbnailData(for url: URL, maxPixelSize: CGFloat = 480) -> Data? {
+          +        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+          +
+          +        let options: [CFString: Any] = [
+          +            kCGImageSourceCreateThumbnailFromImageAlways: true,
+          +            kCGImageSourceCreateThumbnailWithTransform: true,
+          +            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+          +        ]
+          +
+          +        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+          +            return nil
+          +        }
+          +
+          +        return UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.82)
+          +    }
+          +
+          +    /// 视频：取第一帧作为封面。
+          +    static func videoThumbnailData(for url: URL, maxPixelSize: CGFloat = 480) -> Data? {
+          +        let asset = AVAsset(url: url)
+          +        let generator = AVAssetImageGenerator(asset: asset)
+          +        generator.appliesPreferredTrackTransform = true
+          +        generator.maximumSize = CGSize(width: maxPixelSize, height: maxPixelSize)
+          +        generator.requestedTimeToleranceBefore = .zero
+          +        generator.requestedTimeToleranceAfter = .zero
+          +
+          +        let time = CMTime(seconds: 0.1, preferredTimescale: 600)
+          +        guard let cgImage = try? generator.copyCGImage(at: time, actualTime: nil) else {
+          +            return nil
+          +        }
+          +
+          +        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.82)
+          +    }
+          +
+          +    static func thumbnailData(for url: URL, kind: LocalMediaKind, maxPixelSize: CGFloat = 480) -> Data? {
+          +        switch kind {
+          +        case .video:
+          +            return videoThumbnailData(for: url, maxPixelSize: maxPixelSize)
+          +                ?? thumbnailData(for: url, maxPixelSize: maxPixelSize)
+          +        default:
+          +            return thumbnailData(for: url, maxPixelSize: maxPixelSize)
+          +        }
+          +    }
+          +
+          +    static func videoDurationSeconds(for url: URL) -> Double? {
+          +        let asset = AVAsset(url: url)
+          +        let seconds = CMTimeGetSeconds(asset.duration)
+          +        guard seconds.isFinite, seconds > 0 else { return nil }
+          +        return seconds
+          +    }
+          +
+          +    /// 用于展示的本地图片（编辑器使用，保留完整分辨率与方向）。
+          +    static func fullImage(for url: URL) -> UIImage? {
+          +        guard let data = try? Data(contentsOf: url) else { return nil }
+          +        return UIImage(data: data)
+          +    }
+          +}
+          +
+          +/// 简单的内存缓存，避免列表滚动时反复解码同一张图。
+          +actor LocalMediaThumbnailCache {
+          +    static let shared = LocalMediaThumbnailCache()
+          +
+          +    private var storage: [String: Data] = [:]
+          +    private var order: [String] = []
+          +    private let limit = 240
+          +
+          +    func cached(_ key: String) -> Data? {
+          +        storage[key]
+          +    }
+          +
+          +    func insert(_ data: Data, for key: String) {
+          +        if storage[key] == nil {
+          +            order.append(key)
+          +        }
+          +        storage[key] = data
+          +
+          +        while order.count > limit, let oldest = order.first {
+          +            order.removeFirst()
+          +            storage.removeValue(forKey: oldest)
+          +        }
+          +    }
+          +
+          +    func clear() {
+          +        storage.removeAll()
+          +        order.removeAll()
+          +    }
+          +}
+          diff --git a/Services/MediaEditService.swift b/Services/MediaEditService.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..ac2213c26eecc262c25b0a20586bd51838ba94a7
+          --- /dev/null
+          +++ b/Services/MediaEditService.swift
+          @@ -0,0 +1,284 @@
+          +import AVFoundation
+          +import CoreImage
+          +import Foundation
+          +import UIKit
+          +
+          +/// 照片可选的裁剪比例。
+          +enum PhotoCropAspect: String, CaseIterable, Identifiable {
+          +    case original
+          +    case square
+          +    case fourThree
+          +    case threeTwo
+          +    case sixteenNine
+          +
+          +    var id: String { rawValue }
+          +
+          +    var title: String {
+          +        switch self {
+          +        case .original: return "原始"
+          +        case .square: return "1:1"
+          +        case .fourThree: return "4:3"
+          +        case .threeTwo: return "3:2"
+          +        case .sixteenNine: return "16:9"
+          +        }
+          +    }
+          +
+          +    func ratio(for imageSize: CGSize) -> CGFloat {
+          +        switch self {
+          +        case .original:
+          +            guard imageSize.height > 0 else { return 1 }
+          +            return imageSize.width / imageSize.height
+          +        case .square: return 1
+          +        case .fourThree: return 4.0 / 3.0
+          +        case .threeTwo: return 3.0 / 2.0
+          +        case .sixteenNine: return 16.0 / 9.0
+          +        }
+          +    }
+          +}
+          +
+          +/// 照片滤镜（全部基于 Core Image 内置滤镜，无第三方依赖）。
+          +enum PhotoFilter: String, CaseIterable, Identifiable {
+          +    case none
+          +    case mono
+          +    case vivid
+          +    case warm
+          +    case cool
+          +
+          +    var id: String { rawValue }
+          +
+          +    var title: String {
+          +        switch self {
+          +        case .none: return "原图"
+          +        case .mono: return "黑白"
+          +        case .vivid: return "鲜艳"
+          +        case .warm: return "暖色"
+          +        case .cool: return "冷色"
+          +        }
+          +    }
+          +}
+          +
+          +/// 照片编辑参数。裁剪区域按“预览视口 + 缩放 + 偏移”换算到像素坐标。
+          +struct PhotoEditRecipe: Sendable {
+          +    var cropAspect: PhotoCropAspect = .original
+          +    var zoom: CGFloat = 1
+          +    var offset: CGSize = .zero
+          +    var quarterTurns: Int = 0
+          +    var filter: PhotoFilter = .none
+          +    var brightness: CGFloat = 0
+          +    var contrast: CGFloat = 1
+          +    var saturation: CGFloat = 1
+          +
+          +    var isIdentity: Bool {
+          +        cropAspect == .original && abs(zoom - 1) < 0.001
+          +            && abs(offset.width) < 0.5 && abs(offset.height) < 0.5
+          +            && quarterTurns % 4 == 0 && filter == .none
+          +            && abs(brightness) < 0.001 && abs(contrast - 1) < 0.001 && abs(saturation - 1) < 0.001
+          +    }
+          +}
+          +
+          +/// 本地照片/视频的编辑与导出。参考了开源方案（SwiftyCrop 的视口换算思路、AVFoundation 的区间导出用法），
+          +/// 但只用系统框架实现，避免给构建引入第三方依赖。
+          +enum MediaEditService {
+          +    // MARK: - 照片
+          +
+          +    /// 把原图数据按 recipe 渲染成新的 JPEG 数据。
+          +    /// - Parameter viewportSize: 编辑器里预览视口的点尺寸，用来换算裁剪框。
+          +    static func renderPhoto(
+          +        originalData: Data,
+          +        recipe: PhotoEditRecipe,
+          +        viewportSize: CGSize
+          +    ) -> Data? {
+          +        guard let source = UIImage(data: originalData) else { return nil }
+          +
+          +        let rotated = rotate(source, quarterTurns: recipe.quarterTurns)
+          +        let cropped = crop(rotated, recipe: recipe, viewportSize: viewportSize)
+          +        let filtered = apply(filters: recipe, to: cropped)
+          +
+          +        return filtered.jpegData(compressionQuality: 0.94)
+          +    }
+          +
+          +    /// 顺时针旋转 90° 的整数倍，把方向烘焙进像素。
+          +    static func rotate(_ image: UIImage, quarterTurns: Int) -> UIImage {
+          +        let turns = ((quarterTurns % 4) + 4) % 4
+          +        guard turns != 0 else { return image }
+          +
+          +        let radians = CGFloat(turns) * .pi / 2
+          +        let sourceSize = image.size
+          +        let rotatedSize = turns % 2 == 0
+          +            ? sourceSize
+          +            : CGSize(width: sourceSize.height, height: sourceSize.width)
+          +
+          +        let renderer = UIGraphicsImageRenderer(size: rotatedSize)
+          +        return renderer.image { context in
+          +            let cgContext = context.cgContext
+          +            cgContext.translateBy(x: rotatedSize.width / 2, y: rotatedSize.height / 2)
+          +            cgContext.rotate(by: radians)
+          +            image.draw(in: CGRect(
+          +                x: -sourceSize.width / 2,
+          +                y: -sourceSize.height / 2,
+          +                width: sourceSize.width,
+          +                height: sourceSize.height
+          +            ))
+          +        }
+          +    }
+          +
+          +    private static func crop(
+          +        _ image: UIImage,
+          +        recipe: PhotoEditRecipe,
+          +        viewportSize: CGSize
+          +    ) -> UIImage {
+          +        guard image.size.width > 1, image.size.height > 1 else { return image }
+          +
+          +        let viewport = viewportSize.width > 1 && viewportSize.height > 1
+          +            ? viewportSize
+          +            : CGSize(width: image.size.width, height: image.size.height)
+          +
+          +        // 预览里使用的是 scaleToFill：先按视口比例铺满，再乘用户缩放。
+          +        let baseScale = max(viewport.width / image.size.width, viewport.height / image.size.height)
+          +        let effectiveScale = max(baseScale * max(recipe.zoom, 0.2), 0.0001)
+          +
+          +        let cropWidthPx = min(viewport.width / effectiveScale, image.size.width)
+          +        let cropHeightPx = min(viewport.height / effectiveScale, image.size.height)
+          +
+          +        // 图片中心在视口中的位移 → 换算到像素位移（方向相反）。
+          +        let centerX = image.size.width / 2 - recipe.offset.width / effectiveScale
+          +        let centerY = image.size.height / 2 - recipe.offset.height / effectiveScale
+          +
+          +        var originX = centerX - cropWidthPx / 2
+          +        var originY = centerY - cropHeightPx / 2
+          +        originX = min(max(originX, 0), max(image.size.width - cropWidthPx, 0))
+          +        originY = min(max(originY, 0), max(image.size.height - cropHeightPx, 0))
+          +
+          +        let cropRect = CGRect(x: originX, y: originY, width: cropWidthPx, height: cropHeightPx)
+          +
+          +        let format = UIGraphicsImageRendererFormat.default()
+          +        format.scale = image.scale
+          +        let renderer = UIGraphicsImageRenderer(
+          +            size: CGSize(width: cropRect.width, height: cropRect.height),
+          +            format: format
+          +        )
+          +        return renderer.image { _ in
+          +            image.draw(at: CGPoint(x: -cropRect.origin.x, y: -cropRect.origin.y))
+          +        }
+          +    }
+          +
+          +    private static func apply(filters recipe: PhotoEditRecipe, to image: UIImage) -> UIImage {
+          +        guard let cgImage = image.cgImage else { return image }
+          +
+          +        var ciImage = CIImage(cgImage: cgImage)
+          +
+          +        switch recipe.filter {
+          +        case .mono:
+          +            ciImage = ciImage.applyingFilter("CIPhotoEffectMono")
+          +        case .vivid:
+          +            ciImage = ciImage.applyingFilter("CIVibrance", parameters: ["inputAmount": 0.9])
+          +        case .warm:
+          +            ciImage = ciImage.applyingFilter(
+          +                "CITemperatureAndTint",
+          +                parameters: [
+          +                    "inputNeutral": CIVector(x: 6500, y: 0),
+          +                    "inputTargetNeutral": CIVector(x: 7800, y: 0)
+          +                ]
+          +            )
+          +        case .cool:
+          +            ciImage = ciImage.applyingFilter(
+          +                "CITemperatureAndTint",
+          +                parameters: [
+          +                    "inputNeutral": CIVector(x: 6500, y: 0),
+          +                    "inputTargetNeutral": CIVector(x: 5200, y: 0)
+          +                ]
+          +            )
+          +        case .none:
+          +            break
+          +        }
+          +
+          +        let needsColorControls = abs(recipe.brightness) > 0.001
+          +            || abs(recipe.contrast - 1) > 0.001
+          +            || abs(recipe.saturation - 1) > 0.001
+          +
+          +        if needsColorControls {
+          +            ciImage = ciImage.applyingFilter(
+          +                "CIColorControls",
+          +                parameters: [
+          +                    kCIInputBrightnessKey: recipe.brightness,
+          +                    kCIInputContrastKey: max(recipe.contrast, 0.1),
+          +                    kCIInputSaturationKey: max(recipe.saturation, 0)
+          +                ]
+          +            )
+          +        }
+          +
+          +        let context = CIContext(options: [.useSoftwareRenderer: false])
+          +        guard let output = context.createCGImage(ciImage, from: ciImage.extent) else {
+          +            return image
+          +        }
+          +
+          +        return UIImage(cgImage: output, scale: image.scale, orientation: .up)
+          +    }
+          +
+          +    // MARK: - 视频
+          +
+          +    /// 按起止秒数裁剪视频，导出到临时目录（mp4）。
+          +    static func exportTrimmedVideo(
+          +        from url: URL,
+          +        startSeconds: Double,
+          +        endSeconds: Double
+          +    ) async throws -> URL {
+          +        let asset = AVURLAsset(url: url)
+          +        let duration = CMTimeGetSeconds(asset.duration)
+          +
+          +        guard duration.isFinite, duration > 0 else {
+          +            throw CameraAppError.fileSystemFailure("无法读取视频时长。")
+          +        }
+          +
+          +        let start = max(0, min(startSeconds, duration - 0.1))
+          +        let end = max(start + 0.2, min(endSeconds, duration))
+          +        guard end - start > 0.2 else {
+          +            throw CameraAppError.fileSystemFailure("裁剪区间太短，至少保留 0.2 秒。")
+          +        }
+          +
+          +        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
+          +            throw CameraAppError.fileSystemFailure("系统无法创建视频导出任务。")
+          +        }
+          +
+          +        let outputURL = FileManager.default.temporaryDirectory
+          +            .appendingPathComponent("trim-\(UUID().uuidString).mp4")
+          +
+          +        session.outputURL = outputURL
+          +        session.outputFileType = .mp4
+          +        session.timeRange = CMTimeRange(
+          +            start: CMTime(seconds: start, preferredTimescale: 600),
+          +            duration: CMTime(seconds: end - start, preferredTimescale: 600)
+          +        )
+          +        session.shouldOptimizeForNetworkUse = true
+          +
+          +        try await runExport(session)
+          +
+          +        return outputURL
+          +    }
+          +
+          +    private final class ExportSessionBox: @unchecked Sendable {
+          +        let session: AVAssetExportSession
+          +
+          +        init(_ session: AVAssetExportSession) {
+          +            self.session = session
+          +        }
+          +    }
+          +
+          +    private static func runExport(_ session: AVAssetExportSession) async throws {
+          +        let box = ExportSessionBox(session)
+          +
+          +        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          +            box.session.exportAsynchronously {
+          +                switch box.session.status {
+          +                case .completed:
+          +                    continuation.resume()
+          +                case .cancelled:
+          +                    continuation.resume(throwing: CameraAppError.fileSystemFailure("视频导出被取消。"))
+          +                default:
+          +                    let message = box.session.error?.localizedDescription ?? "视频导出失败。"
+          +                    continuation.resume(throwing: CameraAppError.fileSystemFailure(message))
+          +                }
+          +            }
           +        }
           +    }
           +}
@@ -4986,10 +7144,10 @@ jobs:
           +}
           diff --git a/Services/PTPIPSession+RemoteControl.swift b/Services/PTPIPSession+RemoteControl.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..ddf63613433511d9e0a63c03657d4748a3e6e379
+          index 0000000000000000000000000000000000000000..9a387daec3ce0ad748ea42d538f964a3412c024b
           --- /dev/null
           +++ b/Services/PTPIPSession+RemoteControl.swift
-          @@ -0,0 +1,401 @@
+          @@ -0,0 +1,428 @@
           +import Foundation
           +
           +/// Nikon 私有响应码，libgphoto2 的 `ptp.h` 中定义。
@@ -5250,18 +7408,37 @@ jobs:
           +    func startNikonLiveView() async throws {
           +        if isLiveViewStreaming { return }
           +
+          +        // 有些机型在“正在写卡/刚开机”时会先返回 DeviceBusy 或 InvalidStatus，
+          +        // 这里先等设备空闲，再失败时先 EndLiveView 复位一次后重试。
+          +        await waitUntilDeviceReady(timeout: 2)
+          +
           +        var attempts = 0
+          +        var didReset = false
+          +
           +        while true {
           +            let code = await operationResultCode(operation: .nikonStartLiveView)
+          +
           +            if code == PTPResponseCode.ok.rawValue || code == PTPResponseCode.deviceBusy.rawValue {
           +                isLiveViewStreaming = true
           +                return
           +            }
+          +
           +            attempts += 1
-          +            if attempts >= 6 {
+          +            recordDiagnostic("StartLiveView 尝试 \(attempts) 返回 0x\(String(code ?? 0, radix: 16))")
+          +
+          +            if !didReset, attempts >= 2 {
+          +                // 相机可能停在“上一次取景没关干净”的状态：先结束一次再重开。
+          +                didReset = true
+          +                _ = await operationResultCode(operation: .nikonEndLiveView)
+          +                try? await Task.sleep(nanoseconds: 400_000_000)
+          +                continue
+          +            }
+          +
+          +            if attempts >= 8 {
           +                throw PTPIPError.unexpectedResponse(code: code ?? PTPResponseCode.generalError.rawValue)
           +            }
-          +            try await Task.sleep(nanoseconds: 200_000_000)
+          +
+          +            try await Task.sleep(nanoseconds: 250_000_000)
           +        }
           +    }
           +
@@ -5277,15 +7454,23 @@ jobs:
           +        let code = result.code
           +
           +        if code == PTPResponseCode.ok.rawValue {
-          +            return Self.extractJPEG(from: result.data)
+          +            guard let jpeg = Self.extractJPEG(from: result.data), jpeg.count > 4 else {
+          +                return nil
+          +            }
+          +            return jpeg
           +        }
           +
+          +        // 相机忙 / 状态未就绪：这一帧先跳过，循环会继续取。
           +        if code == PTPResponseCode.deviceBusy.rawValue || code == PTPNikonResponseCode.invalidStatus {
           +            return nil
           +        }
           +
           +        if code == PTPNikonResponseCode.notLiveView {
+          +            // 取景被相机侧打断：自动重开一次，让下一轮还能拿到画面。
           +            isLiveViewStreaming = false
+          +            _ = await operationResultCode(operation: .nikonStartLiveView)
+          +            isLiveViewStreaming = true
+          +            return nil
           +        }
           +
           +        throw PTPIPError.unexpectedResponse(code: code)
