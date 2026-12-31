@@ -967,7 +967,7 @@ index 0000000..0c26ba4
 +    var supportedOperations: Set<UInt16>
 +}
 diff --git a/Domain/CameraTransportMode.swift b/Domain/CameraTransportMode.swift
-index 643eaaa..bd4c680 100644
+index 643eaaa..55c4f19 100644
 --- a/Domain/CameraTransportMode.swift
 +++ b/Domain/CameraTransportMode.swift
 @@ -1,22 +1,117 @@
@@ -1025,7 +1025,7 @@ index 643eaaa..bd4c680 100644
 +        case .experimentalNikon:
 +            return "请在系统设置里先连上相机 Wi-Fi，再点“连接相机”。"
 +        case .staMode:
-+            return "先在相机菜单里把 Wi‑Fi 设为“连接到智能设备/基站(STA)”，然后回到这里点“扫描局域网相机”，App 会自动找到并连上；固定 IP 也可以手动填。"
++            return "先在相机菜单里把 Wi‑Fi 设为「连接至智能设备 → Wi‑Fi 连接（STA 模式）」并接入同一个路由器，然后回到「连接相机」页：App 会自动扫描本网段并列出相机，点一下就连；固定 IP 也可以手动填。"
 +        case .usbMode:
 +            return "iOS 上没有 MFi 授权就无法通过 USB 读取相机。这个模式会保留入口，但连接时会直接提示限制；需要传输照片请改用 AP 或 STA 模式。"
 +        }
@@ -1141,10 +1141,10 @@ index 0000000..276ebf2
 +    }
 +}
 diff --git a/Features/ConnectionSetup/ConnectionContainerView.swift b/Features/ConnectionSetup/ConnectionContainerView.swift
-index 62629af..ab4be4a 100644
+index 62629af..1655c85 100644
 --- a/Features/ConnectionSetup/ConnectionContainerView.swift
 +++ b/Features/ConnectionSetup/ConnectionContainerView.swift
-@@ -32,8 +32,25 @@ struct ConnectionContainerView: View {
+@@ -32,8 +32,66 @@ struct ConnectionContainerView: View {
                  Task {
                      await galleryViewModel.refreshPhotos()
                  }
@@ -1158,6 +1158,12 @@ index 62629af..ab4be4a 100644
 +                    galleryViewModel.resetForDisconnectedSession()
 +                }
 +                connectionViewModel.setTransportMode(mode)
++
++                if mode == .staMode {
++                    connectionViewModel.startAutoDiscovery()
++                } else {
++                    connectionViewModel.stopAutoDiscovery()
++                }
 +            },
 +            hostInput: connectionViewModel.hostInput,
 +            portInput: connectionViewModel.portInput,
@@ -1166,6 +1172,41 @@ index 62629af..ab4be4a 100644
 +            },
 +            onSetPortInput: { value in
 +                connectionViewModel.setPortInput(value)
++            },
++            isScanningNetwork: connectionViewModel.isScanningNetwork,
++            networkScanStatus: connectionViewModel.networkScanStatus,
++            networkScanProgress: connectionViewModel.networkScanProgress,
++            discoveredCameras: connectionViewModel.discoveredCameras,
++            localNetworkSummary: connectionViewModel.localNetworkSummary,
++            scanDiagnostics: connectionViewModel.scanDiagnostics,
++            isAutoDiscovering: connectionViewModel.isAutoDiscovering,
++            onScanNetwork: {
++                Task {
++                    await connectionViewModel.scanLocalNetwork()
++                }
++            },
++            onConnectDiscovered: { camera in
++                Task {
++                    let didConnect = await connectionViewModel.connect(to: camera)
++                    guard didConnect,
++                          connectionViewModel.activeSession?.capabilities.contains(.listAssets) == true else {
++                        return
++                    }
++                    await galleryViewModel.refreshPhotos()
++                }
++            },
++            onOpenSystemSettings: {
++                connectionViewModel.openSystemSettings()
++            },
++            onAppear: {
++                connectionViewModel.refreshLocalNetworkSummary()
++
++                if connectionViewModel.transportMode == .staMode {
++                    connectionViewModel.startAutoDiscovery()
++                }
++            },
++            onDisappear: {
++                connectionViewModel.stopAutoDiscovery()
              }
          )
      }
@@ -1173,10 +1214,10 @@ index 62629af..ab4be4a 100644
 -
 diff --git a/Features/ConnectionSetup/ConnectionModeSettingsView.swift b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
 new file mode 100644
-index 0000000..e1d1592
+index 0000000..35e4564
 --- /dev/null
 +++ b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,189 @@
 +import SwiftUI
 +
 +/// 连接方式与地址设置页：AP / STA / USB 三种模式 + 手动填写相机地址。
@@ -1191,7 +1232,7 @@ index 0000000..e1d1592
 +            LazyVStack(alignment: .leading, spacing: 24) {
 +                modeSection
 +                if connectionViewModel.transportMode == .staMode {
-+                    scanSection
++                    discoveryLocationHint
 +                }
 +                addressSection
 +                noteSection
@@ -1324,76 +1365,21 @@ index 0000000..e1d1592
 +        }
 +    }
 +
-+    private var scanSection: some View {
++    /// 自动发现已经搬到「连接相机」首屏，这里只留一句指引，避免功能藏在设置里。
++    private var discoveryLocationHint: some View {
 +        VStack(alignment: .leading, spacing: 12) {
 +            SectionHeader(title: "自动发现相机")
 +
 +            CustomCard {
-+                VStack(alignment: .leading, spacing: 12) {
-+                    Text("手机和相机连在同一个 Wi‑Fi 时，点一下就开始扫描整个局域网，找到的相机会列在下面，点它就自动连上。")
++                VStack(alignment: .leading, spacing: 8) {
++                    Text("「扫描局域网相机」已经移到「连接相机」页：进入控制页就自动反复搜索同一 Wi‑Fi 下的相机，扫到直接点就能连。")
 +                        .font(.system(.caption, design: .rounded))
 +                        .foregroundStyle(AppTheme.inkMuted)
 +                        .fixedSize(horizontal: false, vertical: true)
 +
-+                    SecondaryActionButton(
-+                        title: connectionViewModel.isScanningNetwork ? "正在搜索…" : "扫描局域网相机",
-+                        systemImage: "dot.radiowaves.left.and.right",
-+                        isEnabled: !connectionViewModel.isScanningNetwork,
-+                        expands: true,
-+                        action: {
-+                            Task { await connectionViewModel.scanLocalNetwork() }
-+                        }
-+                    )
-+
-+                    if connectionViewModel.isScanningNetwork {
-+                        ProgressView(value: connectionViewModel.networkScanProgress)
-+                            .tint(AppTheme.accentStrong)
-+                    }
-+
-+                    if let status = connectionViewModel.networkScanStatus {
-+                        Text(status)
-+                            .font(.system(.caption2, design: .rounded))
-+                            .foregroundStyle(AppTheme.inkMuted)
-+                            .fixedSize(horizontal: false, vertical: true)
-+                    }
-+
-+                    if !connectionViewModel.discoveredCameras.isEmpty {
-+                        VStack(spacing: 8) {
-+                            ForEach(connectionViewModel.discoveredCameras) { camera in
-+                                Button {
-+                                    Task { await connectionViewModel.connect(to: camera) }
-+                                    Haptics.impact(.light)
-+                                } label: {
-+                                    HStack(spacing: 10) {
-+                                        Image(systemName: "camera.metering.center.weighted")
-+                                            .font(.system(size: 14, weight: .semibold))
-+                                            .foregroundStyle(AppTheme.surface)
-+                                            .frame(width: 30, height: 30)
-+                                            .background(AppTheme.accentStrong, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-+
-+                                        VStack(alignment: .leading, spacing: 2) {
-+                                            Text(camera.name.isEmpty ? "Nikon 相机" : camera.name)
-+                                                .font(.system(.footnote, design: .rounded).weight(.semibold))
-+                                                .foregroundStyle(AppTheme.ink)
-+                                            Text("\(camera.host):\(camera.port)")
-+                                                .font(.system(.caption2, design: .monospaced))
-+                                                .foregroundStyle(AppTheme.inkMuted)
-+                                        }
-+
-+                                        Spacer()
-+
-+                                        Text(connectionViewModel.isWorking ? "连接中…" : "连接")
-+                                            .font(.system(size: 11, design: .rounded).weight(.bold))
-+                                            .foregroundStyle(AppTheme.accentStrong)
-+                                    }
-+                                    .padding(10)
-+                                    .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-+                                }
-+                                .buttonStyle(.plain)
-+                                .disabled(connectionViewModel.isWorking)
-+                            }
-+                        }
-+                    }
++                    Text("当前目标：\(connectionViewModel.connectionTargetDescription)")
++                        .font(.system(.caption2, design: .monospaced))
++                        .foregroundStyle(AppTheme.inkMuted)
 +                }
 +            }
 +        }
@@ -1412,7 +1398,7 @@ index 0000000..e1d1592
 +
 +                    Divider()
 +
-+                    Text("STA 模式下相机需要加入同一个路由器：在相机菜单里选择「连接至智能设备 → 通过 Wi‑Fi 连接到路由器」。连好之后不用手填 IP —— 点上面的「扫描局域网相机」，App 会自动找到并确认连接；手动填地址只是给固定 IP 的场景留的后路。")
++                    Text("STA 模式下相机需要加入同一个路由器：在相机菜单里选择「连接至智能设备 → Wi‑Fi 连接（STA 模式）」建好配置文件。连好之后不用手填 IP —— 回到「连接相机」页会自动反复扫描本网段并确认连接；手动填地址只是给固定 IP 的场景留的后路。")
 +                        .font(.system(.caption, design: .rounded))
 +                        .foregroundStyle(AppTheme.inkMuted)
 +                        .fixedSize(horizontal: false, vertical: true)
@@ -1422,10 +1408,10 @@ index 0000000..e1d1592
 +    }
 +}
 diff --git a/Features/ConnectionSetup/ConnectionSetupView.swift b/Features/ConnectionSetup/ConnectionSetupView.swift
-index f4cd403..a69c7d4 100644
+index f4cd403..733d0dc 100644
 --- a/Features/ConnectionSetup/ConnectionSetupView.swift
 +++ b/Features/ConnectionSetup/ConnectionSetupView.swift
-@@ -12,6 +12,14 @@ struct ConnectionSetupView: View {
+@@ -12,54 +12,65 @@ struct ConnectionSetupView: View {
      let onConnect: () -> Void
      let onDisconnect: () -> Void
      let onRefreshPhotos: () -> Void
@@ -1437,98 +1423,369 @@ index f4cd403..a69c7d4 100644
 +    let portInput: String
 +    let onSetHostInput: (String) -> Void
 +    let onSetPortInput: (String) -> Void
++    let isScanningNetwork: Bool
++    let networkScanStatus: String?
++    let networkScanProgress: Double
++    let discoveredCameras: [DiscoveredCamera]
++    let localNetworkSummary: String
++    let scanDiagnostics: [String]
++    let isAutoDiscovering: Bool
++    let onScanNetwork: () -> Void
++    let onConnectDiscovered: (DiscoveredCamera) -> Void
++    let onOpenSystemSettings: () -> Void
++    let onAppear: () -> Void
++    let onDisappear: () -> Void
  
      @State private var brandIndex = 0
      private let brands = ["尼康", "索尼", "佳能", "富士", "任何"]
-@@ -56,7 +64,12 @@ struct ConnectionSetupView: View {
+     private let timer = Timer.publish(every: 2.2, on: .main, in: .common).autoconnect()
  
-                     StatusBadgeView(state: workflowState)
-                 }
+     var body: some View {
+-        VStack(spacing: 0) {
+-            Spacer()
+-
+-            VStack(spacing: 24) {
++        ScrollView {
++            VStack(spacing: 18) {
+                 LensGlowView(state: workflowState)
++                    .scaleEffect(0.82)
++                    .frame(height: 172)
+ 
+-                VStack(spacing: 12) {
+-                    if workflowState == .waitingForWifi {
+-                        HStack(spacing: 0) {
+-                            Text("连接你的")
+-                            
+-                            Text(brands[brandIndex])
+-                                .foregroundStyle(AppTheme.accentStrong)
+-                                .padding(.horizontal, 4)
+-                                .id(brandIndex)
+-                                .transition(.asymmetric(
+-                                    insertion: .move(edge: .top).combined(with: .opacity),
+-                                    removal: .move(edge: .bottom).combined(with: .opacity)
+-                                ))
+-                            
+-                            Text("相机")
+-                        }
+-                        .font(.system(.title2, design: .rounded).weight(.bold))
+-                        .foregroundStyle(AppTheme.ink)
+-                        .onReceive(timer) { _ in
+-                            withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) {
+-                                brandIndex = (brandIndex + 1) % brands.count
+-                            }
+-                        }
+-                    } else {
+-                        Text(heroTitle)
+-                            .font(.system(.title2, design: .rounded).weight(.bold))
+-                            .foregroundStyle(AppTheme.ink)
+-                            .transition(.opacity)
++                header
 +
 +                if activeSession == nil {
++                    if transportMode == .staMode {
++                        discoverySection
+                     }
+ 
+-                    StatusBadgeView(state: workflowState)
+-                }
+-            }
 +                    modeSection
++                } else if let activeSession {
++                    readySection(activeSession)
+ 
+-            Spacer()
++                    SecondaryActionButton(
++                        title: "断开连接",
++                        systemImage: "xmark",
++                        isEnabled: !isWorking,
++                        foreground: AppTheme.danger,
++                        action: onDisconnect
++                    )
 +                }
-             }
-+            .padding(.horizontal, 24)
  
-             Spacer()
- 
-@@ -86,7 +99,105 @@ struct ConnectionSetupView: View {
-             }
-         }
-         .frame(maxWidth: .infinity, maxHeight: .infinity)
--        .background(AppTheme.canvas.ignoresSafeArea())
++                Color.clear.frame(height: 4)
++            }
++            .padding(.horizontal, 20)
++            .padding(.top, 4)
++        }
++        .scrollIndicators(.hidden)
++        .safeAreaInset(edge: .bottom) {
+             if activeSession == nil {
+                 PrimaryActionButton(
+                     title: primaryActionTitle,
+@@ -67,28 +78,293 @@ struct ConnectionSetupView: View {
+                     isEnabled: canAttemptConnection && !isWorking,
+                     action: onConnect
+                 )
+-                .padding(.horizontal, 24)
+-                .padding(.bottom, 32)
+-            } else if let activeSession {
+-                VStack(spacing: 12) {
+-                    readySection(activeSession)
++                .padding(.horizontal, 20)
++                .padding(.top, 6)
++                .padding(.bottom, 14)
++            }
++        }
++        .frame(maxWidth: .infinity, maxHeight: .infinity)
 +        .background(GlassScreenBackground())
++        .onAppear(perform: onAppear)
++        .onDisappear(perform: onDisappear)
 +    }
 +
-+    private var modeSection: some View {
-+        CustomCard {
-+            VStack(alignment: .leading, spacing: 14) {
-+                HStack(spacing: 8) {
-+                    ForEach(CameraTransportMode.allCases) { mode in
-+                        modeChip(mode)
++    // MARK: - 标题
++
++    private var header: some View {
++        VStack(spacing: 12) {
++            if workflowState == .waitingForWifi {
++                HStack(spacing: 0) {
++                    Text("连接你的")
++
++                    Text(brands[brandIndex])
++                        .foregroundStyle(AppTheme.accentStrong)
++                        .padding(.horizontal, 4)
++                        .id(brandIndex)
++                        .transition(
++                            .asymmetric(
++                                insertion: .move(edge: .top).combined(with: .opacity),
++                                removal: .move(edge: .bottom).combined(with: .opacity)
++                            )
++                        )
++
++                    Text("相机")
++                }
++                .font(.system(.title2, design: .rounded).weight(.bold))
++                .foregroundStyle(AppTheme.ink)
++                .onReceive(timer) { _ in
++                    withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) {
++                        brandIndex = (brandIndex + 1) % brands.count
 +                    }
 +                }
++            } else {
++                Text(heroTitle)
++                    .font(.system(.title2, design: .rounded).weight(.bold))
++                    .foregroundStyle(AppTheme.ink)
++                    .transition(.opacity)
++            }
 +
-+                HStack(spacing: 8) {
-+                    Image(systemName: "network")
++            StatusBadgeView(state: workflowState)
++        }
++    }
++
++    // MARK: - 自动发现（STA）
++
++    private var discoverySection: some View {
++        VStack(alignment: .leading, spacing: 10) {
++            HStack(spacing: 6) {
++                SectionHeader(title: "自动发现相机")
++
++                if isAutoDiscovering && !isScanningNetwork {
++                    Text("自动搜索中")
++                        .font(.system(size: 10, design: .rounded).weight(.medium))
++                        .foregroundStyle(AppTheme.accentStrong)
++                        .padding(.horizontal, 7)
++                        .padding(.vertical, 3)
++                        .background(AppTheme.accentStrong.opacity(0.12), in: Capsule())
++                }
++
++                Spacer()
++            }
++
++            CustomCard {
++                VStack(alignment: .leading, spacing: 12) {
++                    HStack(spacing: 8) {
++                        Image(systemName: "wifi")
++                            .font(.system(.caption, design: .rounded).weight(.semibold))
++                            .foregroundStyle(AppTheme.inkMuted)
++
++                        Text(localNetworkSummary.isEmpty ? "正在读取本机网段…" : localNetworkSummary)
++                            .font(.system(.caption2, design: .monospaced))
++                            .foregroundStyle(AppTheme.ink)
++                            .lineLimit(2)
++
++                        Spacer(minLength: 0)
++                    }
+ 
+                     SecondaryActionButton(
+-                        title: "断开连接",
+-                        systemImage: "xmark",
+-                        isEnabled: !isWorking,
+-                        foreground: AppTheme.danger,
+-                        action: onDisconnect
++                        title: isScanningNetwork ? "正在搜索本网段…" : "重新扫描局域网",
++                        systemImage: "dot.radiowaves.left.and.right",
++                        isEnabled: !isScanningNetwork && !isWorking,
++                        expands: true,
++                        action: onScanNetwork
++                    )
++
++                    if isScanningNetwork {
++                        ProgressView(value: min(max(networkScanProgress, 0), 1))
++                            .tint(AppTheme.accentStrong)
++                    }
++
++                    if let networkScanStatus {
++                        Text(networkScanStatus)
++                            .font(.system(.caption2, design: .rounded))
++                            .foregroundStyle(AppTheme.inkMuted)
++                            .fixedSize(horizontal: false, vertical: true)
++                    }
++
++                    if discoveredCameras.isEmpty {
++                        Button(action: onOpenSystemSettings) {
++                            HStack(spacing: 6) {
++                                Image(systemName: "gearshape")
++                                    .font(.system(size: 11, weight: .semibold))
++                                Text("搜不到？打开系统设置检查「本地网络」权限")
++                                    .font(.system(size: 11, design: .rounded).weight(.semibold))
++                            }
++                            .foregroundStyle(AppTheme.accentStrong)
++                        }
++                        .buttonStyle(.plain)
++                    } else {
++                        VStack(spacing: 8) {
++                            ForEach(discoveredCameras) { camera in
++                                discoveredCameraRow(camera)
++                            }
++                        }
++                    }
++
++                    if !scanDiagnostics.isEmpty {
++                        DisclosureGroup("扫描诊断") {
++                            VStack(alignment: .leading, spacing: 6) {
++                                ForEach(scanDiagnostics, id: \.self) { line in
++                                    Text(line)
++                                        .font(.system(.caption2, design: .monospaced))
++                                        .foregroundStyle(AppTheme.inkMuted)
++                                        .fixedSize(horizontal: false, vertical: true)
++                                }
++                            }
++                            .padding(.top, 8)
++                        }
 +                        .font(.system(.caption, design: .rounded).weight(.semibold))
-+                        .foregroundStyle(AppTheme.inkMuted)
++                        .tint(AppTheme.inkMuted)
++                    }
++                }
++            }
++        }
++    }
 +
-+                    Text("目标：\(connectionTarget)")
-+                        .font(.system(.caption, design: .monospaced))
++    private func discoveredCameraRow(_ camera: DiscoveredCamera) -> some View {
++        Button {
++            onConnectDiscovered(camera)
++            Haptics.impact(.light)
++        } label: {
++            HStack(spacing: 10) {
++                Image(systemName: camera.confirmed ? "camera.metering.center.weighted" : "questionmark.circle")
++                    .font(.system(size: 14, weight: .semibold))
++                    .foregroundStyle(AppTheme.surface)
++                    .frame(width: 30, height: 30)
++                    .background(
++                        camera.confirmed ? AppTheme.accentStrong : AppTheme.warning,
++                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                     )
++
++                VStack(alignment: .leading, spacing: 2) {
++                    Text(camera.name.isEmpty ? "Nikon 相机" : camera.name)
++                        .font(.system(.footnote, design: .rounded).weight(.semibold))
 +                        .foregroundStyle(AppTheme.ink)
 +
-+                    Spacer()
-+                }
++                    Text("\(camera.host):\(camera.port)")
++                        .font(.system(.caption2, design: .monospaced))
++                        .foregroundStyle(AppTheme.inkMuted)
+                 }
+-                .padding(.horizontal, 20)
+-                .padding(.bottom, 24)
 +
-+                if transportMode.requiresManualHost {
++                Spacer()
++
++                Text(isWorking ? "连接中…" : (camera.confirmed ? "连接" : "试连"))
++                    .font(.system(size: 11, design: .rounded).weight(.bold))
++                    .foregroundStyle(AppTheme.accentStrong)
+             }
++            .padding(10)
++            .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+         }
+-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+-        .background(AppTheme.canvas.ignoresSafeArea())
++        .buttonStyle(.plain)
++        .disabled(isWorking)
+     }
+ 
++    // MARK: - 连接方式
++
++    private var modeSection: some View {
++        VStack(alignment: .leading, spacing: 10) {
++            SectionHeader(title: "连接方式")
++
++            CustomCard {
++                VStack(alignment: .leading, spacing: 14) {
 +                    HStack(spacing: 8) {
-+                        TextField(
-+                            transportMode.hostPlaceholder,
-+                            text: Binding(
-+                                get: { hostInput },
-+                                set: { onSetHostInput($0) }
-+                            )
-+                        )
-+                        .font(.system(.footnote, design: .monospaced))
-+                        .textInputAutocapitalization(.never)
-+                        .autocorrectionDisabled()
-+                        .keyboardType(.numbersAndPunctuation)
-+                        .padding(.horizontal, 10)
-+                        .padding(.vertical, 8)
-+                        .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-+
-+                        TextField(
-+                            "15740",
-+                            text: Binding(
-+                                get: { portInput },
-+                                set: { onSetPortInput($0) }
-+                            )
-+                        )
-+                        .font(.system(.footnote, design: .monospaced))
-+                        .keyboardType(.numberPad)
-+                        .frame(width: 84)
-+                        .padding(.horizontal, 10)
-+                        .padding(.vertical, 8)
-+                        .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
++                        ForEach(CameraTransportMode.allCases) { mode in
++                            modeChip(mode)
++                        }
 +                    }
 +
-+                    Text(transportMode.hostFieldTitle)
-+                        .font(.system(.caption2, design: .rounded))
++                    HStack(spacing: 8) {
++                        Image(systemName: "network")
++                            .font(.system(.caption, design: .rounded).weight(.semibold))
++                            .foregroundStyle(AppTheme.inkMuted)
++
++                        Text("目标：\(connectionTarget)")
++                            .font(.system(.caption, design: .monospaced))
++                            .foregroundStyle(AppTheme.ink)
++
++                        Spacer()
++                    }
++
++                    if transportMode.requiresManualHost {
++                        HStack(spacing: 8) {
++                            TextField(
++                                transportMode.hostPlaceholder,
++                                text: Binding(
++                                    get: { hostInput },
++                                    set: { onSetHostInput($0) }
++                                )
++                            )
++                            .font(.system(.footnote, design: .monospaced))
++                            .textInputAutocapitalization(.never)
++                            .autocorrectionDisabled()
++                            .keyboardType(.numbersAndPunctuation)
++                            .padding(.horizontal, 10)
++                            .padding(.vertical, 8)
++                            .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
++
++                            TextField(
++                                "15740",
++                                text: Binding(
++                                    get: { portInput },
++                                    set: { onSetPortInput($0) }
++                                )
++                            )
++                            .font(.system(.footnote, design: .monospaced))
++                            .keyboardType(.numberPad)
++                            .frame(width: 84)
++                            .padding(.horizontal, 10)
++                            .padding(.vertical, 8)
++                            .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
++                        }
++
++                        Text(transportMode.hostFieldTitle)
++                            .font(.system(.caption2, design: .rounded))
++                            .foregroundStyle(AppTheme.inkMuted)
++                    }
++
++                    Text(transportMode.infoMessage)
++                        .font(.system(.caption, design: .rounded))
 +                        .foregroundStyle(AppTheme.inkMuted)
-+                }
-+
-+                Text(transportMode.infoMessage)
-+                    .font(.system(.caption, design: .rounded))
-+                    .foregroundStyle(AppTheme.inkMuted)
-+                    .fixedSize(horizontal: false, vertical: true)
-+
-+                if !isTransportModeSupported {
-+                    Text(transportMode.unsupportedReason ?? "")
-+                        .font(.system(.caption2, design: .rounded).weight(.semibold))
-+                        .foregroundStyle(AppTheme.danger)
 +                        .fixedSize(horizontal: false, vertical: true)
++
++                    if !isTransportModeSupported {
++                        Text(transportMode.unsupportedReason ?? "")
++                            .font(.system(.caption2, design: .rounded).weight(.semibold))
++                            .foregroundStyle(AppTheme.danger)
++                            .fixedSize(horizontal: false, vertical: true)
++                    }
 +                }
 +            }
 +        }
@@ -1557,22 +1814,38 @@ index f4cd403..a69c7d4 100644
 +        }
 +        .buttonStyle(.plain)
 +        .accessibilityLabel(mode.title)
-     }
- 
++    }
++
++    // MARK: - 已连接
++
      private func readySection(_ session: CameraSession) -> some View {
-@@ -157,6 +268,6 @@ struct ConnectionSetupView: View {
+         CustomCard {
+             VStack(alignment: .leading, spacing: 16) {
+@@ -157,6 +433,9 @@ struct ConnectionSetupView: View {
      }
  
      private var primaryActionTitle: String {
 -        "连接相机"
-+        "用 \(transportMode.shortTitle) 模式连接相机"
++        if transportMode == .staMode && discoveredCameras.isEmpty && !isScanningNetwork {
++            return "扫描并连接相机"
++        }
++        return "用 \(transportMode.shortTitle) 模式连接相机"
      }
  }
 diff --git a/Features/ConnectionSetup/ConnectionViewModel.swift b/Features/ConnectionSetup/ConnectionViewModel.swift
-index f3c3fdb..305fcdb 100644
+index f3c3fdb..5821676 100644
 --- a/Features/ConnectionSetup/ConnectionViewModel.swift
 +++ b/Features/ConnectionSetup/ConnectionViewModel.swift
-@@ -12,6 +12,10 @@ final class ConnectionViewModel: ObservableObject {
+@@ -1,5 +1,8 @@
+ import Foundation
+ import SwiftUI
++#if canImport(UIKit)
++import UIKit
++#endif
+ 
+ @MainActor
+ final class ConnectionViewModel: ObservableObject {
+@@ -12,6 +15,19 @@ final class ConnectionViewModel: ObservableObject {
      @Published var activeSession: CameraSession?
      @Published var lastSummary = "先在系统设置里连接 Nikon 相机的 Wi‑Fi，然后回到这里开始。"
      @Published var isWorking = false
@@ -1580,10 +1853,19 @@ index f3c3fdb..305fcdb 100644
 +    @Published var isScanningNetwork = false
 +    @Published var networkScanStatus: String?
 +    @Published var networkScanProgress: Double = 0
++    @Published var localNetworkSummary = ""
++    @Published var scanDiagnostics: [String] = []
++    @Published var isAutoDiscovering = false
++
++    private static let autoDiscoveryMaxRounds = 8
++    private static let autoDiscoveryIntervalNanoseconds: UInt64 = 5_000_000_000
++
++    private var autoDiscoveryTask: Task<Void, Never>?
++    private var autoDiscoveryRounds = 0
  
      private let preferencesStore: any AppPreferencesStoring
      private let transportFactory: any CameraTransportFactoryProtocol
-@@ -35,35 +39,130 @@ final class ConnectionViewModel: ObservableObject {
+@@ -35,35 +51,235 @@ final class ConnectionViewModel: ObservableObject {
  
          let config = preferencesStore.loadConnectionConfig()
          self.transportMode = config.transportMode
@@ -1671,39 +1953,144 @@ index f3c3fdb..305fcdb 100644
 +
 +    // MARK: - STA 局域网自动发现
 +
-+    /// 扫描同一 Wi‑Fi 下的相机（PTP/IP 15740），把结果同步到列表。
-+    /// - Returns: 是否至少发现一台相机。
++    /// 刷新「本机在哪个网段」，界面上直接显示，方便对照相机 IP。
++    func refreshLocalNetworkSummary() {
++        localNetworkSummary = CameraLANScanner.localNetworkSummary()
++    }
++
++    /// 进入连接页时自动反复扫描（最多 8 轮，约 40 秒），扫到就停。
++    func startAutoDiscovery() {
++        guard transportMode == .staMode, activeSession == nil else { return }
++        guard autoDiscoveryTask == nil else { return }
++
++        refreshLocalNetworkSummary()
++        isAutoDiscovering = true
++        autoDiscoveryRounds = 0
++
++        autoDiscoveryTask = Task { [weak self] in
++            guard let self else { return }
++
++            while !Task.isCancelled {
++                await self.scanLocalNetwork()
++                self.autoDiscoveryRounds += 1
++
++                if !self.discoveredCameras.isEmpty { break }
++                if self.autoDiscoveryRounds >= Self.autoDiscoveryMaxRounds { break }
++                if Task.isCancelled { break }
++
++                try? await Task.sleep(nanoseconds: Self.autoDiscoveryIntervalNanoseconds)
++            }
++
++            if !Task.isCancelled {
++                self.isAutoDiscovering = false
++                self.autoDiscoveryTask = nil
++            }
++        }
++    }
++
++    func stopAutoDiscovery() {
++        autoDiscoveryTask?.cancel()
++        autoDiscoveryTask = nil
++        isAutoDiscovering = false
++    }
++
++    /// 扫一轮局域网。返回是否至少找到一台（含未确认的）相机。
 +    @discardableResult
 +    func scanLocalNetwork() async -> Bool {
 +        guard !isScanningNetwork else { return !discoveredCameras.isEmpty }
 +
++        refreshLocalNetworkSummary()
++
 +        isScanningNetwork = true
 +        discoveredCameras = []
++        scanDiagnostics = []
 +        networkScanProgress = 0
-+        networkScanStatus = "正在搜索同一 Wi‑Fi 下的相机…"
-+        shell.appendLog("开始扫描局域网，查找 PTP/IP 端口 \(resolvedPort) 的相机。")
++        networkScanStatus = "正在扫描同一 Wi‑Fi 下的相机…"
++        shell.appendLog("开始扫描局域网，查找 PTP/IP 端口 \(resolvedPort) 的相机（本机网段：\(localNetworkSummary)）。")
 +
 +        let scanner = CameraLANScanner(port: resolvedPort)
-+        let cameras = await scanner.scan { [weak self] completed, total in
-+            guard let self, total > 0 else { return }
-+            self.networkScanProgress = Double(completed) / Double(total)
-+            self.networkScanStatus = "已扫描 \(completed)/\(total) 个地址，发现 \(self.discoveredCameras.count) 台相机…"
++        let report = await scanner.scan(preferredHosts: [resolvedHost]) { [weak self] progress in
++            guard let self, progress.total > 0 else { return }
++            self.networkScanProgress = Double(progress.scanned) / Double(progress.total)
++
++            if progress.openPortCount > 0 {
++                self.networkScanStatus = "已扫描 \(progress.scanned)/\(progress.total) 个地址，\(progress.openPortCount) 个设备开着相机端口…"
++            } else {
++                self.networkScanStatus = "已扫描 \(progress.scanned)/\(progress.total) 个地址…"
++            }
 +        }
 +
-+        discoveredCameras = cameras
++        discoveredCameras = report.cameras
 +        isScanningNetwork = false
 +        networkScanProgress = 1
++        scanDiagnostics = makeDiagnostics(from: report)
 +
-+        if cameras.isEmpty {
-+            networkScanStatus = "没找到相机。请确认相机已进入「连接至智能设备 → Wi‑Fi 连接到路由器」，且手机与相机在同一个 Wi‑Fi。"
-+            shell.appendLog("局域网扫描结束：未发现相机。")
-+        } else {
-+            networkScanStatus = "找到 \(cameras.count) 台相机，点一下即可连接。"
-+            shell.appendLog("局域网扫描结束：\(cameras.map(\.label).joined(separator: "、"))。")
++        let confirmedCount = report.cameras.filter(\.confirmed).count
++        let elapsed = String(format: "%.1f", report.elapsedSeconds)
++        shell.appendLog(
++            "局域网扫描完成：探测 \(report.scannedHostCount) 个地址，端口开放 \(report.openPortHosts.count) 个，确认相机 \(confirmedCount) 台，耗时 \(elapsed) 秒。"
++        )
++
++        if report.cameras.isEmpty {
++            networkScanStatus = failureMessage(for: report)
++            shell.appendLog("局域网扫描结束：未发现相机。\(networkScanStatus ?? "")")
++        } else if confirmedCount > 0 {
++            networkScanStatus = "找到 \(confirmedCount) 台相机，点一下即可连接。"
++            shell.appendLog("局域网扫描结束：\(report.cameras.map(\.label).joined(separator: "、"))。")
 +            Haptics.notification(.success)
++        } else {
++            networkScanStatus = "有 \(report.cameras.count) 个地址开着相机端口，但 PTP/IP 握手没成功——先断开相机上和 SnapBridge 的连接，再点地址重试。"
++            shell.appendLog("局域网扫描结束：\(report.cameras.map(\.label).joined(separator: "、"))。")
 +        }
 +
-+        return !cameras.isEmpty
++        return !report.cameras.isEmpty
++    }
++
++    private func failureMessage(for report: CameraScanReport) -> String {
++        if report.scannedHostCount == 0 {
++            return "没扫到可探测的地址：先确认手机此刻连的是 Wi‑Fi（\(localNetworkSummary)）。"
++        }
++
++        if !report.openPortHosts.isEmpty {
++            return "扫到 \(report.openPortHosts.count) 个开着 \(resolvedPort) 端口的设备，但都没完成 PTP/IP 握手。相机如果还被 SnapBridge 占着，先在那边断开，再点下面的地址重试。"
++        }
++
++        if report.looksBlockedBySystem {
++            return "系统没放行本地网络访问：到「设置 → CConnect」把「本地网络」打开，并确认手机连的是 Wi‑Fi 而不是蜂窝。"
++        }
++
++        return "整个网段没有设备在 \(resolvedPort) 端口等待连接。请确认相机里选的是「连接至智能设备 → Wi‑Fi 连接（STA 模式）」，并且相机没有休眠（半按快门可唤醒）。"
++    }
++
++    private func makeDiagnostics(from report: CameraScanReport) -> [String] {
++        var lines: [String] = []
++
++        if !report.interfaceSummaries.isEmpty {
++            lines.append("本机网段：" + report.interfaceSummaries.joined(separator: " · "))
++        }
++
++        lines.append("探测地址 \(report.scannedHostCount) 个，端口开放 \(report.openPortHosts.count) 个。")
++
++        if !report.openPortHosts.isEmpty {
++            lines.append("开放地址：" + report.openPortHosts.joined(separator: "、"))
++        }
++
++        let topCodes = report.failureCodes.sorted { $0.value > $1.value }.prefix(3)
++        if !topCodes.isEmpty {
++            lines.append(
++                "错误分布：" + topCodes.map { "errno \($0.key) × \($0.value)" }.joined(separator: "，")
++            )
++        }
++
++        return lines
++    }
++
++    /// 跳到系统里本 App 的设置页，方便用户打开「本地网络」权限。
++    func openSystemSettings() {
++        #if canImport(UIKit)
++        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
++        UIApplication.shared.open(url)
++        #endif
 +    }
 +
 +    /// 选中扫描到的相机：写回地址并立即连接。
@@ -1723,7 +2110,7 @@ index f3c3fdb..305fcdb 100644
      }
  
      func setPrioritizeJPEGDownloads(_ isEnabled: Bool) {
-@@ -73,6 +172,52 @@ final class ConnectionViewModel: ObservableObject {
+@@ -73,6 +289,54 @@ final class ConnectionViewModel: ObservableObject {
  
      @discardableResult
      func connect() async -> Bool {
@@ -1739,7 +2126,8 @@ index f3c3fdb..305fcdb 100644
 +        // STA 模式：地址空着就直接扫局域网，扫到就用第一台，实现“手机与相机同 Wi‑Fi 即自动发现并连接”。
 +        if transportMode == .staMode && resolvedHost.isEmpty {
 +            let hasCamera = await scanLocalNetwork()
-+            guard hasCamera, let camera = discoveredCameras.first else {
++            let candidate = discoveredCameras.first(where: \.confirmed) ?? discoveredCameras.first
++            guard hasCamera, let camera = candidate else {
 +                workflowState = .error
 +                lastSummary = networkScanStatus ?? "没有在局域网里找到相机。"
 +                shell.appendLog(lastSummary)
@@ -1759,8 +2147,9 @@ index f3c3fdb..305fcdb 100644
 +        if !didConnect && transportMode == .staMode && !isScanningNetwork {
 +            shell.appendLog("原地址连接失败，正在重新扫描局域网…")
 +            let hasCamera = await scanLocalNetwork()
++            let candidate = discoveredCameras.first(where: \.confirmed) ?? discoveredCameras.first
 +
-+            if hasCamera, let camera = discoveredCameras.first {
++            if hasCamera, let camera = candidate {
 +                hostInput = camera.host
 +                portInput = String(camera.port)
 +                persistConfiguration()
@@ -1776,7 +2165,7 @@ index f3c3fdb..305fcdb 100644
          let transport = transportFactory.makeTransport()
  
          do {
-@@ -85,7 +230,7 @@ final class ConnectionViewModel: ObservableObject {
+@@ -85,7 +349,7 @@ final class ConnectionViewModel: ObservableObject {
              _ = sessionCoordinator.clearSession()
              await thumbnailService.clear()
  
@@ -1785,7 +2174,7 @@ index f3c3fdb..305fcdb 100644
              AppLogger.transport.info("Connecting with mode \(config.transportMode.rawValue, privacy: .public)")
              let session = try await transport.connect(using: config)
  
-@@ -128,14 +273,13 @@ final class ConnectionViewModel: ObservableObject {
+@@ -128,14 +392,13 @@ final class ConnectionViewModel: ObservableObject {
      }
  
      private func validatedConfig() throws -> CameraConnectionConfig {
@@ -1802,7 +2191,7 @@ index f3c3fdb..305fcdb 100644
              port: port,
              transportMode: transportMode,
              autoExportToPhotoLibrary: autoExportToPhotoLibrary,
-@@ -150,10 +294,9 @@ final class ConnectionViewModel: ObservableObject {
+@@ -150,10 +413,9 @@ final class ConnectionViewModel: ObservableObject {
      }
  
      private func persistConfiguration() {
@@ -4818,103 +5207,278 @@ index 2e36032..0a5e938 100644
 +</plist>
 diff --git a/Services/CameraLANScanner.swift b/Services/CameraLANScanner.swift
 new file mode 100644
-index 0000000..65f1731
+index 0000000..9f9c9db
 --- /dev/null
 +++ b/Services/CameraLANScanner.swift
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,554 @@
 +import Darwin
 +import Foundation
++import Network
 +
 +/// 局域网里发现到的一台 PTP/IP 相机。
 +struct DiscoveredCamera: Identifiable, Equatable, Sendable {
 +    let host: String
 +    let port: Int
 +    let name: String
++    /// false 表示端口开着、但没完成 PTP/IP 握手（常见于相机还被 SnapBridge 等别的 App 占着）。
++    /// 这种地址照样列出来给用户点，连不上时错误信息比「一直搜不到」有用得多。
++    var confirmed: Bool = true
 +
 +    var id: String { "\(host):\(port)" }
 +
 +    var label: String {
-+        name.isEmpty ? host : "\(name)（\(host)）"
++        if name.isEmpty { return host }
++        return confirmed ? "\(name)（\(host)）" : "\(name)（\(host)，未确认）"
++    }
++}
++
++/// 一轮扫描的进度。
++struct CameraScanProgress: Sendable {
++    var scanned: Int
++    var total: Int
++    var openPortCount: Int
++}
++
++/// 一轮扫描的结果 + 诊断信息。
++struct CameraScanReport: Sendable {
++    var cameras: [DiscoveredCamera] = []
++    var scannedHostCount: Int = 0
++    var openPortHosts: [String] = []
++    var interfaceSummaries: [String] = []
++    /// 端口探测阶段收集到的 errno 分布：如果集中在 EACCES / EHOSTUNREACH，
++    /// 基本就是「本地网络」权限没放行，或者手机根本没连在 Wi‑Fi 上。
++    var failureCodes: [Int32: Int] = [:]
++    var elapsedSeconds: Double = 0
++
++    var looksBlockedBySystem: Bool {
++        let blockedCodes: Set<Int32> = [EACCES, EPERM, ENETUNREACH, EHOSTUNREACH, ENETDOWN, EADDRNOTAVAIL]
++
++        var blocked = 0
++        var total = 0
++        for (code, count) in failureCodes {
++            total += count
++            if blockedCodes.contains(code) {
++                blocked += count
++            }
++        }
++
++        guard total > 0 else { return false }
++        return blocked * 2 >= total
 +    }
 +}
 +
 +/// STA 模式下的相机自动发现。
 +///
-+/// 做法参考 libgphoto2 的 PTP/IP 发现流程，并对家用路由器常见的 /24 网段做了穷举探测：
-+/// 1. 用 getifaddrs 取到 iPhone 当前 Wi‑Fi 网卡的 IPv4 与掩码，生成本机所在 /24 的候选地址；
-+/// 2. 并发（受限 40 路）对每个候选地址的 PTP/IP 端口（默认 15740）发起 TCP 连接；
-+/// 3. 端口通则发送 PTP/IP `Init Command Request`，只有回 `Init Command Ack` 的才算相机，并从 Ack
-+///    里取出相机型号/友好名，避免把路由器管理页等无关设备当成相机。
++/// 流程分两段，避免原来「一次握手判生死」的问题：
++/// 1. **端口探测**：用非阻塞 socket + poll 并发探测本机所在网段每个地址的 PTP/IP 端口（默认 15740）。
++///    这一步只判断「有没有人监听」，超时可以压到 400ms 左右，也不依赖 PTP 协议实现；
++/// 2. **PTP/IP 握手**：只对端口是通的地址发 `Init Command Request`，拿 `Init Command Ack` 里的相机名。
++///    握手失败（相机被别的 App 占着、相机忙）不算「没有相机」，会标记成未确认继续展示。
++///
++/// 顺带把诊断信息带出去：本机网段、端口开放地址、errno 分布，界面可以直接告诉用户卡在哪一步。
 +struct CameraLANScanner: Sendable {
 +    var port: Int = 15740
-+    var connectTimeoutSeconds: Double = 0.9
-+    var maximumConcurrency: Int = 40
++    /// 单个地址的端口探测超时。家用 Wi‑Fi 上 450ms 足够区分「有人监听」和「没人」。
++    var portProbeTimeoutMilliseconds: Int32 = 450
++    var portProbeConcurrency: Int = 96
++    /// PTP/IP 握手超时：尼康相机在局域网模式下偶发要 2 秒以上才回 InitCommandAck。
++    var handshakeTimeoutSeconds: Double = 3.5
++    /// 第一遍什么都没找到时补扫一遍，避免刚好卡在相机唤醒的瞬间。
++    var passes: Int = 2
 +
-+    /// 扫描本机所在局域网，返回确认过的相机列表。
-+    func scan(onProgress: (@MainActor @Sendable (Int, Int) -> Void)? = nil) async -> [DiscoveredCamera] {
-+        let targets = Self.candidateHosts()
-+        guard !targets.isEmpty else { return [] }
++    func scan(
++        preferredHosts: [String] = [],
++        progress: (@MainActor @Sendable (CameraScanProgress) async -> Void)? = nil
++    ) async -> CameraScanReport {
++        let startedAt = Date()
++        let interfaces = Self.localIPv4Interfaces()
 +
-+        var found: [DiscoveredCamera] = []
-+        var completed = 0
-+        let total = targets.count
++        var targets: [String] = []
++        var seen = Set<String>()
++
++        func appendTarget(_ rawHost: String) {
++            let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
++            guard !host.isEmpty else { return }
++            guard seen.insert(host).inserted else { return }
++            targets.append(host)
++        }
++
++        // 上次用过的地址放最前面：命中率高，用户体感更快。
++        for host in preferredHosts {
++            appendTarget(host)
++        }
++        for host in Self.candidateHosts(from: interfaces) {
++            appendTarget(host)
++        }
++
++        var report = CameraScanReport()
++        report.interfaceSummaries = interfaces.map(\.summary)
++        report.scannedHostCount = targets.count
++
++        guard !targets.isEmpty else {
++            report.elapsedSeconds = Date().timeIntervalSince(startedAt)
++            return report
++        }
++
++        let recorder = PortProbeRecorder()
++        var openHosts: [String] = []
++
++        for _ in 0 ..< max(1, passes) {
++            openHosts = await Self.probePorts(
++                hosts: targets,
++                port: port,
++                timeoutMilliseconds: portProbeTimeoutMilliseconds,
++                concurrency: portProbeConcurrency,
++                recorder: recorder,
++                progress: progress
++            )
++            if !openHosts.isEmpty {
++                break
++            }
++        }
++
++        report.openPortHosts = openHosts.sorted { Self.numericOrder($0) < Self.numericOrder($1) }
++        report.failureCodes = recorder.failureSnapshot()
++
++        defer {
++            report.elapsedSeconds = Date().timeIntervalSince(startedAt)
++        }
++
++        guard !openHosts.isEmpty else {
++            return report
++        }
++
++        // 第二段：只握手端口通的地址，最多 32 个，避免把时间耗在死地址上。
++        let handshakeTargets = Array(report.openPortHosts.prefix(32))
++        var cameras: [DiscoveredCamera] = []
 +
 +        await withTaskGroup(of: DiscoveredCamera?.self) { group in
-+            var nextIndex = 0
-+
-+            func addNextTask() -> Bool {
-+                guard nextIndex < targets.count else { return false }
-+                let host = targets[nextIndex]
-+                nextIndex += 1
-+                group.addTask { [port, connectTimeoutSeconds] in
-+                    await Self.probe(host: host, port: port, timeout: connectTimeoutSeconds)
++            for host in handshakeTargets {
++                group.addTask { [port, handshakeTimeoutSeconds] in
++                    await Self.handshake(host: host, port: port, timeoutSeconds: handshakeTimeoutSeconds)
 +                }
-+                return true
 +            }
 +
-+            for _ in 0..<max(1, maximumConcurrency) {
-+                if !addNextTask() { break }
-+            }
-+
-+            while let result = await group.next() {
-+                completed += 1
-+                if let result {
-+                    found.append(result)
-+                }
-+                if let onProgress {
-+                    await onProgress(completed, total)
-+                }
-+                _ = addNextTask()
++            for await camera in group {
++                guard let camera else { continue }
++                cameras.append(camera)
 +            }
 +        }
 +
-+        return found.sorted { lhs, rhs in
-+            Self.numericOrder(lhs.host) < Self.numericOrder(rhs.host)
++        // 端口开着但没握手成功的，也列出来（标成未确认），让用户能点着重试并看到真实报错。
++        let confirmedHosts = Set(cameras.map(\.host))
++        for host in handshakeTargets where !confirmedHosts.contains(host) {
++            cameras.append(DiscoveredCamera(host: host, port: port, name: "待确认设备", confirmed: false))
 +        }
++
++        report.cameras = cameras.sorted { Self.numericOrder($0.host) < Self.numericOrder($1.host) }
++        return report
 +    }
 +
-+    // MARK: - 单点探测
++    /// 界面上直接显示「本机在哪个网段」，方便用户对照相机 IP。
++    static func localNetworkSummary() -> String {
++        let interfaces = localIPv4Interfaces()
++        guard !interfaces.isEmpty else {
++            return "没检测到 Wi‑Fi 地址"
++        }
++        return interfaces.map(\.summary).joined(separator: " · ")
++    }
 +
-+    private static func probe(host: String, port: Int, timeout: Double) async -> DiscoveredCamera? {
-+        let connection = PTPIPTCPConnection(host: host, port: UInt16(port))
++    // MARK: - 端口探测
 +
-+        do {
-+            try await connection.open(timeoutSeconds: timeout)
-+        } catch {
-+            await connection.close()
-+            return nil
++    private static func probePorts(
++        hosts: [String],
++        port: Int,
++        timeoutMilliseconds: Int32,
++        concurrency: Int,
++        recorder: PortProbeRecorder,
++        progress: (@MainActor @Sendable (CameraScanProgress) async -> Void)?
++    ) async -> [String] {
++        let total = hosts.count
++        let portValue = UInt16(clamping: port)
++
++        // 阻塞式 socket 放到 GCD 线程池里跑（它会随阻塞任务扩容），不占用 Swift 并发线程池。
++        DispatchQueue.global(qos: .userInitiated).async {
++            let semaphore = DispatchSemaphore(value: max(1, concurrency))
++            let group = DispatchGroup()
++
++            for host in hosts {
++                semaphore.wait()
++                group.enter()
++                DispatchQueue.global(qos: .userInitiated).async {
++                    defer {
++                        recorder.markCompleted()
++                        semaphore.signal()
++                        group.leave()
++                    }
++
++                    switch ProbeSocket.connect(
++                        host: host,
++                        port: portValue,
++                        timeoutMilliseconds: timeoutMilliseconds
++                    ) {
++                    case .open:
++                        recorder.addOpen(host)
++                    case .closed:
++                        break
++                    case .error(let code):
++                        recorder.record(code)
++                    }
++                }
++            }
++
++            group.wait()
++            recorder.markFinished()
 +        }
 +
-+        do {
-+            try await connection.send(
-+                PTPIPBinary.encodeInitCommandRequest(guid: randomGUID(), friendlyName: "CConnect")
++        while !recorder.isFinished {
++            try? await Task.sleep(nanoseconds: 120_000_000)
++            if let progress {
++                await progress(
++                    CameraScanProgress(
++                        scanned: recorder.completedCount,
++                        total: total,
++                        openPortCount: recorder.openCount
++                    )
++                )
++            }
++        }
++
++        if let progress {
++            await progress(
++                CameraScanProgress(scanned: total, total: total, openPortCount: recorder.openCount)
 +            )
-+            let packet = try await connection.receivePacket(timeoutSeconds: max(timeout, 1.2))
++        }
++
++        return recorder.openSnapshot()
++    }
++
++    // MARK: - PTP/IP 握手
++
++    private static func handshake(host: String, port: Int, timeoutSeconds: Double) async -> DiscoveredCamera? {
++        let connection = PTPIPTCPConnection(host: host, port: UInt16(clamping: port))
++
++        do {
++            // 局域网模式下强制走 Wi‑Fi：iPhone 在「Wi‑Fi 没有外网」时会倾向把流量丢给蜂窝，
++            // 相机所在的私有网段就会完全连不上。
++            try await connection.open(
++                timeoutSeconds: max(timeoutSeconds, 2.5),
++                requiredInterfaceType: .wifi
++            )
++            try await connection.send(
++                PTPIPBinary.encodeInitCommandRequest(
++                    guid: PTPIPSession.loadOrCreateInitiatorGUID(),
++                    friendlyName: "CConnect"
++                )
++            )
++
++            let packet = try await connection.receivePacket(timeoutSeconds: timeoutSeconds)
 +            await connection.close()
 +
 +            guard packet.type == .initCommandAck else { return nil }
 +
-+            return DiscoveredCamera(host: host, port: port, name: friendlyName(fromAckPayload: packet.payload))
++            let name = friendlyName(fromAckPayload: packet.payload)
++            return DiscoveredCamera(host: host, port: port, name: name)
 +        } catch {
 +            await connection.close()
 +            return nil
@@ -4924,46 +5488,72 @@ index 0000000..65f1731
 +    /// Init Command Ack 负载：ConnectionNumber(4) + ResponderGUID(16) + FriendlyName(UTF‑16LE, 以 0 结尾) + ProtocolVersion(4)
 +    private static func friendlyName(fromAckPayload payload: Data) -> String {
 +        guard payload.count > 20 else { return "" }
-+        let nameData = payload.subdata(in: 20..<payload.count)
++        let nameData = payload.subdata(in: 20 ..< payload.count)
 +        return PTPIPBinary.decodeUTF16NullTerminated(nameData)
 +            .trimmingCharacters(in: .whitespacesAndNewlines)
-+    }
-+
-+    private static func randomGUID() -> Data {
-+        var bytes = [UInt8](repeating: 0, count: 16)
-+        for index in 0..<bytes.count {
-+            bytes[index] = UInt8.random(in: 0...255)
-+        }
-+        return Data(bytes)
 +    }
 +
 +    // MARK: - 候选地址
 +
 +    private struct IPv4Interface: Sendable {
++        let name: String
 +        let address: String
 +        let prefixLength: Int
++        let value: UInt32
++
++        var summary: String {
++            "\(address)/\(prefixLength)（\(name)）"
++        }
 +    }
 +
-+    /// 生成待探测地址：本机每个 Wi‑Fi/有线网卡的 /24 网段里除本机与广播地址外的全部地址。
-+    static func candidateHosts() -> [String] {
++    /// 生成待探测地址：本机每个 IPv4 网卡所在网段里的全部主机地址。
++    /// 掩码比 /24 更长（/23、/22 这类家用 mesh 常见）时会把相邻网段一起扫，
++    /// 但还是先扫本机所在的 /24，命中率最高。
++    private static func candidateHosts(from interfaces: [IPv4Interface]) -> [String] {
 +        var hosts: [String] = []
 +        var seen = Set<String>()
 +
-+        for interface in localIPv4Interfaces() {
-+            let parts = interface.address.split(separator: ".").compactMap { Int($0) }
-+            guard parts.count == 4 else { continue }
++        for interface in interfaces {
++            let prefix = min(max(interface.prefixLength, 8), 30)
++            let hostBits = 32 - prefix
++            let blockSize = UInt32(1) << UInt32(hostBits)
++            let network = interface.value & ~(blockSize - 1)
++            let localUnit = interface.value & 0xFFFF_FF00
++            let capacity = max(Int(blockSize) - 2, 0)
++            let scanLimit = min(capacity, 1022)
 +
-+            // 家用路由器基本都是 /24；掩码更短时也仍按本机所在 /24 扫描，避免一次扫几千个地址。
-+            let network = "\(parts[0]).\(parts[1]).\(parts[2])"
-+            for last in 1...254 {
-+                let candidate = "\(network).\(last)"
-+                guard candidate != interface.address else { continue }
-+                guard seen.insert(candidate).inserted else { continue }
-+                hosts.append(candidate)
++            guard scanLimit > 0 else { continue }
++
++            var primary: [String] = []
++            var secondary: [String] = []
++
++            for offset in 1 ... scanLimit {
++                let candidate = network &+ UInt32(offset)
++                guard candidate != interface.value else { continue }
++
++                let text = ipv4String(candidate)
++                guard seen.insert(text).inserted else { continue }
++
++                if candidate & 0xFFFF_FF00 == localUnit {
++                    primary.append(text)
++                } else {
++                    secondary.append(text)
++                }
 +            }
++
++            hosts.append(contentsOf: primary)
++            hosts.append(contentsOf: secondary)
 +        }
 +
 +        return hosts
++    }
++
++    private static func ipv4String(_ value: UInt32) -> String {
++        let first = (value >> 24) & 0xFF
++        let second = (value >> 16) & 0xFF
++        let third = (value >> 8) & 0xFF
++        let fourth = value & 0xFF
++        return "\(first).\(second).\(third).\(fourth)"
 +    }
 +
 +    private static func localIPv4Interfaces() -> [IPv4Interface] {
@@ -4977,13 +5567,27 @@ index 0000000..65f1731
 +            let interface = entry.pointee
 +            defer { current = interface.ifa_next }
 +
-+            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
++            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else {
++                continue
++            }
 +
 +            let flags = Int32(interface.ifa_flags)
 +            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
 +
++            let interfaceName = String(cString: interface.ifa_name)
++            // VPN（utun/ipsec）和蜂窝网卡上的地址扫不出相机，还会白扫几百个地址。
++            guard !shouldSkip(interfaceName: interfaceName) else { continue }
++
 +            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else {
++            guard getnameinfo(
++                address,
++                socklen_t(address.pointee.sa_len),
++                &host,
++                socklen_t(host.count),
++                nil,
++                0,
++                NI_NUMERICHOST
++            ) == 0 else {
 +                continue
 +            }
 +
@@ -4991,23 +5595,174 @@ index 0000000..65f1731
 +            // 跳过链路本地地址（169.254.x.x），这类地址上不会有正常接路由器的相机。
 +            guard !ip.hasPrefix("169.254.") else { continue }
 +
++            let parts = ip.split(separator: ".").compactMap { UInt32($0) }
++            guard parts.count == 4 else { continue }
++            let value = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
++
 +            var prefixLength = 24
 +            if let netmask = interface.ifa_netmask {
-+                prefixLength = netmask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { value in
-+                    UInt32(bigEndian: value.pointee.sin_addr.s_addr).nonzeroBitCount
++                prefixLength = netmask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { raw in
++                    UInt32(bigEndian: raw.pointee.sin_addr.s_addr).nonzeroBitCount
 +                }
 +            }
 +
-+            results.append(IPv4Interface(address: ip, prefixLength: prefixLength))
++            results.append(
++                IPv4Interface(
++                    name: interfaceName,
++                    address: ip,
++                    prefixLength: prefixLength,
++                    value: value
++                )
++            )
 +        }
 +
 +        return results
 +    }
 +
-+    private static func numericOrder(_ host: String) -> Int {
-+        let parts = host.split(separator: ".").compactMap { Int($0) }
++    private static func shouldSkip(interfaceName: String) -> Bool {
++        let skippedPrefixes = ["utun", "ipsec", "ppp", "pdp_ip", "tap", "tun"]
++        for prefix in skippedPrefixes where interfaceName.hasPrefix(prefix) {
++            return true
++        }
++        return false
++    }
++
++    private static func numericOrder(_ host: String) -> UInt32 {
++        let parts = host.split(separator: ".").compactMap { UInt32($0) }
 +        guard parts.count == 4 else { return 0 }
-+        return parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3]
++        return (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
++    }
++}
++
++// MARK: - 端口探测的并发记录器
++
++private final class PortProbeRecorder: @unchecked Sendable {
++    private let lock = NSLock()
++    private var completed = 0
++    private var openHosts: [String] = []
++    private var failureCodes: [Int32: Int] = [:]
++    private var finished = false
++
++    var completedCount: Int {
++        lock.lock()
++        defer { lock.unlock() }
++        return completed
++    }
++
++    var openCount: Int {
++        lock.lock()
++        defer { lock.unlock() }
++        return openHosts.count
++    }
++
++    var isFinished: Bool {
++        lock.lock()
++        defer { lock.unlock() }
++        return finished
++    }
++
++    func markCompleted() {
++        lock.lock()
++        completed += 1
++        lock.unlock()
++    }
++
++    func addOpen(_ host: String) {
++        lock.lock()
++        openHosts.append(host)
++        lock.unlock()
++    }
++
++    func record(_ code: Int32) {
++        lock.lock()
++        failureCodes[code, default: 0] += 1
++        lock.unlock()
++    }
++
++    func markFinished() {
++        lock.lock()
++        finished = true
++        lock.unlock()
++    }
++
++    func openSnapshot() -> [String] {
++        lock.lock()
++        defer { lock.unlock() }
++        return openHosts
++    }
++
++    func failureSnapshot() -> [Int32: Int] {
++        lock.lock()
++        defer { lock.unlock() }
++        return failureCodes
++    }
++}
++
++// MARK: - 非阻塞 TCP 端口探测
++
++private enum ProbeSocketResult {
++    case open
++    case closed
++    case error(Int32)
++}
++
++private enum ProbeSocket {
++    static func connect(host: String, port: UInt16, timeoutMilliseconds: Int32) -> ProbeSocketResult {
++        guard let addressValue = ipv4Address(from: host) else { return .closed }
++
++        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
++        guard descriptor >= 0 else { return .error(errno) }
++        defer { Darwin.close(descriptor) }
++
++        var noSignal: Int32 = 1
++        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
++
++        // 非阻塞 connect + poll：一个不通的地址最多占住一个线程 400ms，不会把扫描节奏拖住。
++        let flags = fcntl(descriptor, F_GETFL, 0)
++        if flags >= 0 {
++            _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
++        }
++
++        var address = sockaddr_in()
++        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
++        address.sin_family = sa_family_t(AF_INET)
++        address.sin_port = port.bigEndian
++        address.sin_addr.s_addr = addressValue
++
++        let size = socklen_t(MemoryLayout<sockaddr_in>.size)
++        let connectResult: Int32 = withUnsafePointer(to: &address) { pointer in
++            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
++                Darwin.connect(descriptor, raw, size)
++            }
++        }
++
++        if connectResult == 0 {
++            return .open
++        }
++
++        guard errno == EINPROGRESS else {
++            return .error(errno)
++        }
++
++        var descriptorSet = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
++        let pollResult = Darwin.poll(&descriptorSet, 1, timeoutMilliseconds)
++        guard pollResult > 0 else {
++            return pollResult == 0 ? .closed : .error(errno)
++        }
++
++        var socketError: Int32 = 0
++        var errorLength = socklen_t(MemoryLayout<Int32>.size)
++        guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &socketError, &errorLength) == 0 else {
++            return .error(errno)
++        }
++
++        return socketError == 0 ? .open : .error(socketError)
++    }
++
++    private static func ipv4Address(from host: String) -> UInt32? {
++        var address = in_addr()
++        guard inet_pton(AF_INET, host, &address) == 1 else { return nil }
++        return address.s_addr
 +    }
 +}
 diff --git a/Services/CameraRemoteControlling.swift b/Services/CameraRemoteControlling.swift
@@ -7451,10 +8206,10 @@ index a75e984..c07d327 100644
 +    }
 +}
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..7564ebb 100644
+index 8524ba9..8244b4d 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
-@@ -1,513 +1,518 @@
+@@ -1,513 +1,522 @@
 -import Foundation
 -
 -extension PTPIPSession {
@@ -7969,6 +8724,7 @@ index 8524ba9..7564ebb 100644
 -    }
 -}
 +import Foundation
++import Network
 +
 +extension PTPIPSession {
 +    func closeSessionTransport() async {
@@ -8093,8 +8849,11 @@ index 8524ba9..7564ebb 100644
 +    func openConnectionWithRetry(_ connection: PTPIPTCPConnection, label: String) async throws {
 +        var lastError: Error?
 +        for attempt in 1 ... Self.connectionRetryCount {
++            // 第 2、3 次重试强制走 Wi‑Fi：相机局域网没有外网时，iOS 可能把流量交给蜂窝，
++            // 表现就是「地址没错但永远连不上」。第 4 次起再退回默认路由。
++            let interfaceType: NWInterface.InterfaceType? = (attempt == 2 || attempt == 3) ? .wifi : nil
 +            do {
-+                try await connection.open()
++                try await connection.open(requiredInterfaceType: interfaceType)
 +                if attempt > 1 {
 +                    recordDiagnostic("\(label) 在第 \(attempt) 次尝试后连接成功。")
 +                }
@@ -10364,10 +11123,10 @@ index 86f75dd..5441b86 100644
 +    }
 +}
 diff --git a/Services/PTPIPTCPConnection.swift b/Services/PTPIPTCPConnection.swift
-index b0ef88d..5559c4b 100644
+index b0ef88d..f051a63 100644
 --- a/Services/PTPIPTCPConnection.swift
 +++ b/Services/PTPIPTCPConnection.swift
-@@ -1,167 +1,172 @@
+@@ -1,167 +1,176 @@
 -import Foundation
 -import Network
 -
@@ -10549,7 +11308,7 @@ index b0ef88d..5559c4b 100644
 +        self.port = port
 +    }
 +
-+    func open(timeoutSeconds: Double = 10) async throws {
++    func open(timeoutSeconds: Double = 10, requiredInterfaceType: NWInterface.InterfaceType? = nil) async throws {
 +        close()
 +
 +        let tcpOptions = NWProtocolTCP.Options()
@@ -10562,6 +11321,10 @@ index b0ef88d..5559c4b 100644
 +        tcpOptions.persistTimeout = 5
 +
 +        let parameters = NWParameters(tls: nil, tcp: tcpOptions)
++        // 相机局域网通常没有外网，iOS 会把流量优先丢给蜂窝；显式指定走 Wi‑Fi 才能连到相机。
++        if let requiredInterfaceType {
++            parameters.requiredInterfaceType = requiredInterfaceType
++        }
 +        let connection = NWConnection(
 +            host: NWEndpoint.Host(host),
 +            port: NWEndpoint.Port(rawValue: port)!,
