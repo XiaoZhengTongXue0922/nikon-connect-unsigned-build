@@ -9375,10 +9375,10 @@ jobs:
           +    }
           +}
           diff --git a/Services/PTPIPTCPConnection.swift b/Services/PTPIPTCPConnection.swift
-          index b0ef88d1e3899d3c1809023a033f342b35373a79..d914d0c1161e6700991f1e4945a3c7cb7913589c 100644
+          index b0ef88d1e3899d3c1809023a033f342b35373a79..a9fa00b863759f7cac798fd21bedaca0c74bd131 100644
           --- a/Services/PTPIPTCPConnection.swift
           +++ b/Services/PTPIPTCPConnection.swift
-          @@ -1,167 +1,173 @@
+          @@ -1,167 +1,172 @@
           -import Foundation
           -import Network
           -
@@ -9567,9 +9567,8 @@ jobs:
           +        tcpOptions.noDelay = true
           +        tcpOptions.enableKeepalive = true
           +        tcpOptions.keepaliveIdle = 5
-          +        // 大块传输（STA 模式下一个块能到 8–16 MB）时，默认接收窗口会成为吞吐瓶颈，
-          +        // 这里显式放大到 4 MB，并给连接建立/重传留出更宽松的时限。
-          +        tcpOptions.receiveWindow = 4 * 1024 * 1024
+          +        // 大块传输（STA 模式下一个块能到 8–16 MB）时，默认的连接建立/重传时限偏紧，
+          +        // 这里按调用方给的超时放宽，减少大文件传输中途被判定为超时而重来的概率。
           +        tcpOptions.connectionTimeout = max(Int(timeoutSeconds), 10)
           +        tcpOptions.persistTimeout = 5
           +
