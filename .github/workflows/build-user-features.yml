@@ -6,6 +6,8 @@ name: Nikon Connect 自定义功能版 IPA
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -13,7 +15,11 @@ permissions:
 jobs:
   build:
     name: 编译自定义功能版并打包 IPA
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     defaults:
       run:
@@ -1110,7 +1116,7 @@ jobs:
       - name: 提供 IPA 下载
         uses: actions/upload-artifact@v4
         with:
-          name: NikonConnect-user-features-IPA
+          name: NikonConnect-user-features-IPA-${{ matrix.runner }}
           path: |
             result/NikonConnect-user-features.ipa
             result/SHA256SUMS.txt
@@ -1123,7 +1129,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NikonConnect-user-features-logs
+          name: NikonConnect-user-features-logs-${{ matrix.runner }}
           path: |
             result/*.log
             result/build-info.txt
