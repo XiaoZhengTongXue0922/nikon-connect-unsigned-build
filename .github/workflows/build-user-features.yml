@@ -1050,7 +1050,7 @@ jobs:
                }
            
                private var downloadPrioritySummary: String {
-USERPATCH
+          USERPATCH
           git apply --verbose "$RUNNER_TEMP/user-features.patch"
           cp "$RUNNER_TEMP/user-features.patch" "$GITHUB_WORKSPACE/result/user-features.patch"
 
