@@ -1,0 +1,1131 @@
+# 在 XiaoZhengTongXue0922/nikon-connect-unsigned-build 仓库中使用的构建流程。
+# 固定上游 Nikon_connect 源码，应用本仓库内联的「自定义功能补丁」后编译未签名 IPA：
+#   1) 下载后可保存到系统相册（默认自动保存 + 下载页手动单条/批量保存）
+#   2) 连接方式支持 AP / STA / USB 三种模式（STA 可填局域网地址，USB 受 iOS MFi 限制会提示）
+name: Nikon Connect 自定义功能版 IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 编译自定义功能版并打包 IPA
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 获取 Nikon_connect 源码
+        uses: actions/checkout@v4
+        with:
+          repository: yyhhzzzzz/Nikon_connect
+          ref: 13d6cb1715cc54d48dc1e3a462ef277f4052efaf
+          path: source
+          persist-credentials: false
+
+      - name: 记录源码和 Xcode 版本
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/result"
+          {
+            echo '源码: https://github.com/yyhhzzzzz/Nikon_connect'
+            git -C source rev-parse HEAD
+            xcodebuild -version
+            xcode-select -p
+          } | tee "$GITHUB_WORKSPACE/result/build-info.txt"
+
+      - name: 安装 XcodeGen 工程生成工具
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version | tee -a "$GITHUB_WORKSPACE/result/build-info.txt"
+
+      - name: 应用 Swift 6 与资源编译修复
+        working-directory: source
+        run: |
+          set -euo pipefail
+          git apply <<'PATCH'
+          diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
+          --- a/Services/PTPIPSession+Lifecycle.swift
+          +++ b/Services/PTPIPSession+Lifecycle.swift
+          @@ -454,7 +454,7 @@ extension PTPIPSession {
+                   )
+               }
+           
+          -    func withExclusiveCommandChannelAccess<T>(
+          +    func withExclusiveCommandChannelAccess<T: Sendable>(
+                   _ operation: () async throws -> T
+               ) async throws -> T {
+                   await acquireCommandChannelAccess()
+          diff --git a/project.yml b/project.yml
+          --- a/project.yml
+          +++ b/project.yml
+          @@ -27,7 +27,6 @@ targets:
+                 - path: Features
+                 - path: Services
+                 - path: Infrastructure
+          -    resources:
+                 - path: Resources/Assets.xcassets
+               dependencies:
+                 - target: DownloadActivityWidgetExtension
+          PATCH
+          sed -i '' 's/MARKETING_VERSION: 0.1.0/MARKETING_VERSION: 0.2.0/' project.yml
+
+      - name: 应用自定义功能补丁（相册保存 + AP/STA/USB 三种连接模式）
+        working-directory: source
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/user-features.patch" <<'USERPATCH'
+          diff --git a/Domain/CameraConnectionConfig.swift b/Domain/CameraConnectionConfig.swift
+          index e8fdcc2..0a28779 100644
+          --- a/Domain/CameraConnectionConfig.swift
+          +++ b/Domain/CameraConnectionConfig.swift
+          @@ -33,7 +33,7 @@ struct CameraConnectionConfig: Codable, Equatable, Sendable {
+                   host: CameraTransportMode.experimentalNikon.defaultHost ?? "",
+                   port: CameraTransportMode.experimentalNikon.defaultPort,
+                   transportMode: .experimentalNikon,
+          -        autoExportToPhotoLibrary: false,
+          +        autoExportToPhotoLibrary: true,
+                   prioritizeJPEGDownloads: false
+               )
+           
+          @@ -42,7 +42,7 @@ struct CameraConnectionConfig: Codable, Equatable, Sendable {
+                   host = try container.decode(String.self, forKey: .host)
+                   port = try container.decode(Int.self, forKey: .port)
+                   transportMode = try container.decode(CameraTransportMode.self, forKey: .transportMode)
+          -        autoExportToPhotoLibrary = try container.decode(Bool.self, forKey: .autoExportToPhotoLibrary)
+          +        autoExportToPhotoLibrary = try container.decodeIfPresent(Bool.self, forKey: .autoExportToPhotoLibrary) ?? true
+                   prioritizeJPEGDownloads = try container.decodeIfPresent(Bool.self, forKey: .prioritizeJPEGDownloads) ?? false
+               }
+           
+          diff --git a/Domain/CameraTransportMode.swift b/Domain/CameraTransportMode.swift
+          index 643eaaa..9302bcd 100644
+          --- a/Domain/CameraTransportMode.swift
+          +++ b/Domain/CameraTransportMode.swift
+          @@ -1,22 +1,117 @@
+           import Foundation
+           
+          +/// 相机连接方式。
+          +/// - experimentalNikon：AP 直连模式，iPhone 连到相机自己开的热点（相机地址固定 192.168.1.1）。
+          +/// - staMode：STA 模式，相机和 iPhone 都接到同一个路由器，App 直接访问相机在局域网里的地址。
+          +/// - usbMode：USB 模式，iOS 上需要 MFi 认证配件通道，未签名/侧载应用无法真正建立 PTP over USB 连接。
+           enum CameraTransportMode: String, CaseIterable, Codable, Identifiable, Sendable {
+          -    case experimentalNikon
+          +    case experimentalNikon = "experimentalNikon"
+          +    case staMode = "staMode"
+          +    case usbMode = "usbMode"
+           
+               var id: String { rawValue }
+           
+               var title: String {
+          -        "Nikon Wi-Fi"
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "相机热点 (AP)"
+          +        case .staMode:
+          +            return "局域网 (STA)"
+          +        case .usbMode:
+          +            return "USB 连接"
+          +        }
+          +    }
+          +
+          +    var shortTitle: String {
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "AP"
+          +        case .staMode:
+          +            return "STA"
+          +        case .usbMode:
+          +            return "USB"
+          +        }
+               }
+           
+               var detail: String {
+          -        "使用尼康相机 Wi-Fi 地址 192.168.1.1:15740 建立连接。"
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "iPhone 先连上相机自己开的热点，App 通过 192.168.1.1:15740 建立 PTP/IP 连接。"
+          +        case .staMode:
+          +            return "相机和 iPhone 连到同一个路由器，App 直接访问相机的局域网地址（例如 192.168.1.50:15740）。传输更稳，也不影响 iPhone 上网。"
+          +        case .usbMode:
+          +            return "用数据线连接相机与 iPhone。iOS 只允许 MFi 认证应用走 ExternalAccessory 通道访问 USB 设备，未签名包无法建立连接。"
+          +        }
+          +    }
+          +
+          +    var infoMessage: String {
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "请在系统设置里先连上相机 Wi-Fi，再点“连接相机”。"
+          +        case .staMode:
+          +            return "请在相机菜单里把 Wi-Fi 设为“连接到智能设备/基站(STA)”，并在下面填入相机的局域网 IP。"
+          +        case .usbMode:
+          +            return "iOS 上没有 MFi 授权就无法通过 USB 读取相机。这个模式会保留入口，但连接时会直接提示限制；需要传输照片请改用 AP 或 STA 模式。"
+          +        }
+               }
+           
+          +    var systemImage: String {
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "wifi"
+          +        case .staMode:
+          +            return "wifi.router"
+          +        case .usbMode:
+          +            return "cable.connector"
+          +        }
+          +    }
+          +
+          +    /// AP 模式的相机地址是固定的；STA / USB 需要用户自己填地址。
+               var defaultHost: String? {
+          -        "192.168.1.1"
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "192.168.1.1"
+          +        case .staMode, .usbMode:
+          +            return nil
+          +        }
+               }
+           
+               // Based on the CIPA PTP/IP specification default TCP port.
+               var defaultPort: Int { 15740 }
+          +
+          +    var requiresManualHost: Bool {
+          +        defaultHost == nil
+          +    }
+          +
+          +    var hostFieldTitle: String {
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "相机地址（固定）"
+          +        case .staMode:
+          +            return "相机局域网地址"
+          +        case .usbMode:
+          +            return "相机地址（USB 模式不生效）"
+          +        }
+          +    }
+          +
+          +    var hostPlaceholder: String {
+          +        switch self {
+          +        case .experimentalNikon:
+          +            return "192.168.1.1"
+          +        case .staMode:
+          +            return "例如 192.168.1.50"
+          +        case .usbMode:
+          +            return "USB 模式无需填写"
+          +        }
+          +    }
+          +
+          +    /// iOS 侧是否能真正建立传输连接。
+          +    var isSupportedOnIOS: Bool {
+          +        self != .usbMode
+          +    }
+          +
+          +    var unsupportedReason: String? {
+          +        guard !isSupportedOnIOS else { return nil }
+          +        return "iOS 的 USB 访问通道（ExternalAccessory）只对 MFi 认证应用开放，当前未签名安装包无法使用 USB 模式。请改用 STA 模式（相机接路由器）或 AP 模式（相机热点）。"
+          +    }
+           }
+          diff --git a/Features/ConnectionSetup/ConnectionContainerView.swift b/Features/ConnectionSetup/ConnectionContainerView.swift
+          index 62629af..ab4be4a 100644
+          --- a/Features/ConnectionSetup/ConnectionContainerView.swift
+          +++ b/Features/ConnectionSetup/ConnectionContainerView.swift
+          @@ -32,8 +32,25 @@ struct ConnectionContainerView: View {
+                           Task {
+                               await galleryViewModel.refreshPhotos()
+                           }
+          +            },
+          +            transportMode: connectionViewModel.transportMode,
+          +            connectionTarget: connectionViewModel.connectionTargetDescription,
+          +            isTransportModeSupported: connectionViewModel.transportModeSupportsConnection,
+          +            onSelectMode: { mode in
+          +                if connectionViewModel.activeSession != nil {
+          +                    connectionViewModel.disconnect()
+          +                    galleryViewModel.resetForDisconnectedSession()
+          +                }
+          +                connectionViewModel.setTransportMode(mode)
+          +            },
+          +            hostInput: connectionViewModel.hostInput,
+          +            portInput: connectionViewModel.portInput,
+          +            onSetHostInput: { value in
+          +                connectionViewModel.setHostInput(value)
+          +            },
+          +            onSetPortInput: { value in
+          +                connectionViewModel.setPortInput(value)
+                       }
+                   )
+               }
+           }
+          -
+          diff --git a/Features/ConnectionSetup/ConnectionModeSettingsView.swift b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
+          new file mode 100644
+          index 0000000..b1a494b
+          --- /dev/null
+          +++ b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
+          @@ -0,0 +1,166 @@
+          +import SwiftUI
+          +
+          +/// 连接方式与地址设置页：AP / STA / USB 三种模式 + 手动填写相机地址。
+          +struct ConnectionModeSettingsView: View {
+          +    @ObservedObject var connectionViewModel: ConnectionViewModel
+          +
+          +    @State private var hostDraft: String = ""
+          +    @State private var portDraft: String = ""
+          +
+          +    var body: some View {
+          +        ScrollView {
+          +            LazyVStack(alignment: .leading, spacing: 24) {
+          +                modeSection
+          +                addressSection
+          +                noteSection
+          +            }
+          +            .padding(.horizontal, 20)
+          +            .padding(.vertical, 20)
+          +        }
+          +        .background(AppTheme.canvas.ignoresSafeArea())
+          +        .navigationTitle("连接方式")
+          +        .navigationBarTitleDisplayMode(.inline)
+          +        .onAppear {
+          +            hostDraft = connectionViewModel.hostInput
+          +            portDraft = connectionViewModel.portInput
+          +        }
+          +    }
+          +
+          +    private var modeSection: some View {
+          +        VStack(alignment: .leading, spacing: 12) {
+          +            SectionHeader(title: "连接模式")
+          +
+          +            VStack(spacing: 10) {
+          +                ForEach(CameraTransportMode.allCases) { mode in
+          +                    modeRow(mode)
+          +                }
+          +            }
+          +        }
+          +    }
+          +
+          +    private func modeRow(_ mode: CameraTransportMode) -> some View {
+          +        let isSelected = connectionViewModel.transportMode == mode
+          +
+          +        return Button {
+          +            connectionViewModel.setTransportMode(mode)
+          +            hostDraft = connectionViewModel.hostInput
+          +            portDraft = connectionViewModel.portInput
+          +            Haptics.impact(.light)
+          +        } label: {
+          +            CustomCard {
+          +                HStack(alignment: .top, spacing: 12) {
+          +                    Image(systemName: mode.systemImage)
+          +                        .font(.system(size: 16, weight: .semibold))
+          +                        .foregroundStyle(isSelected ? AppTheme.surface : AppTheme.inkMuted)
+          +                        .frame(width: 34, height: 34)
+          +                        .background(
+          +                            isSelected ? AppTheme.accentStrong : AppTheme.surfaceMuted,
+          +                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+          +                        )
+          +
+          +                    VStack(alignment: .leading, spacing: 5) {
+          +                        HStack(spacing: 8) {
+          +                            Text(mode.title)
+          +                                .font(.system(.headline, design: .rounded).weight(.bold))
+          +                                .foregroundStyle(AppTheme.ink)
+          +
+          +                            if !mode.isSupportedOnIOS {
+          +                                Text("受限")
+          +                                    .font(.system(size: 9, design: .rounded).weight(.bold))
+          +                                    .foregroundStyle(AppTheme.danger)
+          +                                    .padding(.horizontal, 6)
+          +                                    .padding(.vertical, 3)
+          +                                    .background(AppTheme.danger.opacity(0.12), in: Capsule())
+          +                            }
+          +
+          +                            Spacer()
+          +                        }
+          +
+          +                        Text(mode.detail)
+          +                            .font(.system(.caption, design: .rounded))
+          +                            .foregroundStyle(AppTheme.inkMuted)
+          +                            .fixedSize(horizontal: false, vertical: true)
+          +                    }
+          +
+          +                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+          +                        .font(.system(size: 18, weight: .semibold))
+          +                        .foregroundStyle(isSelected ? AppTheme.accentStrong : AppTheme.inkMuted.opacity(0.45))
+          +                }
+          +            }
+          +        }
+          +        .buttonStyle(.plain)
+          +    }
+          +
+          +    @ViewBuilder
+          +    private var addressSection: some View {
+          +        VStack(alignment: .leading, spacing: 12) {
+          +            SectionHeader(title: "相机地址")
+          +
+          +            CustomCard {
+          +                VStack(alignment: .leading, spacing: 12) {
+          +                    Text(connectionViewModel.transportMode.hostFieldTitle)
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +
+          +                    HStack(spacing: 8) {
+          +                        TextField(connectionViewModel.transportMode.hostPlaceholder, text: $hostDraft)
+          +                            .font(.system(.footnote, design: .monospaced))
+          +                            .textInputAutocapitalization(.never)
+          +                            .autocorrectionDisabled()
+          +                            .keyboardType(.numbersAndPunctuation)
+          +                            .disabled(!connectionViewModel.transportMode.requiresManualHost)
+          +                            .padding(.horizontal, 10)
+          +                            .padding(.vertical, 8)
+          +                            .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          +
+          +                        TextField("15740", text: $portDraft)
+          +                            .font(.system(.footnote, design: .monospaced))
+          +                            .keyboardType(.numberPad)
+          +                            .frame(width: 82)
+          +                            .padding(.horizontal, 10)
+          +                            .padding(.vertical, 8)
+          +                            .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          +                    }
+          +
+          +                    SecondaryActionButton(
+          +                        title: "应用地址",
+          +                        systemImage: "checkmark.circle",
+          +                        isEnabled: true,
+          +                        expands: false,
+          +                        action: {
+          +                            connectionViewModel.setHostInput(hostDraft)
+          +                            connectionViewModel.setPortInput(portDraft)
+          +                            Haptics.impact(.light)
+          +                        }
+          +                    )
+          +
+          +                    Text("当前目标：\(connectionViewModel.connectionTargetDescription)")
+          +                        .font(.system(.caption2, design: .monospaced))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +                }
+          +            }
+          +        }
+          +    }
+          +
+          +    private var noteSection: some View {
+          +        VStack(alignment: .leading, spacing: 12) {
+          +            SectionHeader(title: "说明")
+          +
+          +            CustomCard {
+          +                VStack(alignment: .leading, spacing: 10) {
+          +                    Text(connectionViewModel.transportMode.infoMessage)
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.ink)
+          +                        .fixedSize(horizontal: false, vertical: true)
+          +
+          +                    Divider()
+          +
+          +                    Text("STA 模式下相机需要加入同一个路由器：在相机菜单里选择「连接至智能设备 → 通过 Wi‑Fi 连接到路由器」，然后到相机网络信息里查看分配到的 IP 地址并填到这里。")
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +                        .fixedSize(horizontal: false, vertical: true)
+          +                }
+          +            }
+          +        }
+          +    }
+          +}
+          diff --git a/Features/ConnectionSetup/ConnectionSetupView.swift b/Features/ConnectionSetup/ConnectionSetupView.swift
+          index f4cd403..cda1d61 100644
+          --- a/Features/ConnectionSetup/ConnectionSetupView.swift
+          +++ b/Features/ConnectionSetup/ConnectionSetupView.swift
+          @@ -12,6 +12,14 @@ struct ConnectionSetupView: View {
+               let onConnect: () -> Void
+               let onDisconnect: () -> Void
+               let onRefreshPhotos: () -> Void
+          +    let transportMode: CameraTransportMode
+          +    let connectionTarget: String
+          +    let isTransportModeSupported: Bool
+          +    let onSelectMode: (CameraTransportMode) -> Void
+          +    let hostInput: String
+          +    let portInput: String
+          +    let onSetHostInput: (String) -> Void
+          +    let onSetPortInput: (String) -> Void
+           
+               @State private var brandIndex = 0
+               private let brands = ["尼康", "索尼", "佳能", "富士", "任何"]
+          @@ -56,7 +64,12 @@ struct ConnectionSetupView: View {
+           
+                               StatusBadgeView(state: workflowState)
+                           }
+          +
+          +                if activeSession == nil {
+          +                    modeSection
+          +                }
+                       }
+          +            .padding(.horizontal, 24)
+           
+                       Spacer()
+           
+          @@ -89,8 +102,105 @@ struct ConnectionSetupView: View {
+                   .background(AppTheme.canvas.ignoresSafeArea())
+               }
+           
+          -    private func readySection(_ session: CameraSession) -> some View {
+          +    private var modeSection: some View {
+                   CustomCard {
+          +            VStack(alignment: .leading, spacing: 14) {
+          +                HStack(spacing: 8) {
+          +                    ForEach(CameraTransportMode.allCases) { mode in
+          +                        modeChip(mode)
+          +                    }
+          +                }
+          +
+          +                HStack(spacing: 8) {
+          +                    Image(systemName: "network")
+          +                        .font(.system(.caption, design: .rounded).weight(.semibold))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +
+          +                    Text("目标：\(connectionTarget)")
+          +                        .font(.system(.caption, design: .monospaced))
+          +                        .foregroundStyle(AppTheme.ink)
+          +
+          +                    Spacer()
+          +                }
+          +
+          +                if transportMode.requiresManualHost {
+          +                    HStack(spacing: 8) {
+          +                        TextField(
+          +                            transportMode.hostPlaceholder,
+          +                            text: Binding(
+          +                                get: { hostInput },
+          +                                set: { onSetHostInput($0) }
+          +                            )
+          +                        )
+          +                        .font(.system(.footnote, design: .monospaced))
+          +                        .textInputAutocapitalization(.never)
+          +                        .autocorrectionDisabled()
+          +                        .keyboardType(.numbersAndPunctuation)
+          +                        .padding(.horizontal, 10)
+          +                        .padding(.vertical, 8)
+          +                        .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          +
+          +                        TextField(
+          +                            "15740",
+          +                            text: Binding(
+          +                                get: { portInput },
+          +                                set: { onSetPortInput($0) }
+          +                            )
+          +                        )
+          +                        .font(.system(.footnote, design: .monospaced))
+          +                        .keyboardType(.numberPad)
+          +                        .frame(width: 84)
+          +                        .padding(.horizontal, 10)
+          +                        .padding(.vertical, 8)
+          +                        .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          +                    }
+          +
+          +                    Text(transportMode.hostFieldTitle)
+          +                        .font(.system(.caption2, design: .rounded))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +                }
+          +
+          +                Text(transportMode.infoMessage)
+          +                    .font(.system(.caption, design: .rounded))
+          +                    .foregroundStyle(AppTheme.inkMuted)
+          +                    .fixedSize(horizontal: false, vertical: true)
+          +
+          +                if !isTransportModeSupported {
+          +                    Text(transportMode.unsupportedReason ?? "")
+          +                        .font(.system(.caption2, design: .rounded).weight(.semibold))
+          +                        .foregroundStyle(AppTheme.danger)
+          +                        .fixedSize(horizontal: false, vertical: true)
+          +                }
+          +            }
+          +        }
+          +    }
+          +
+          +    private func modeChip(_ mode: CameraTransportMode) -> some View {
+          +        let isSelected = mode == transportMode
+          +
+          +        return Button {
+          +            onSelectMode(mode)
+          +        } label: {
+          +            VStack(spacing: 6) {
+          +                Image(systemName: mode.systemImage)
+          +                    .font(.system(size: 15, weight: .semibold))
+          +
+          +                Text(mode.shortTitle)
+          +                    .font(.system(.caption, design: .rounded).weight(.bold))
+          +            }
+          +            .frame(maxWidth: .infinity)
+          +            .padding(.vertical, 10)
+          +            .foregroundStyle(isSelected ? AppTheme.surface : AppTheme.inkMuted)
+          +            .background(
+          +                RoundedRectangle(cornerRadius: 12, style: .continuous)
+          +                    .fill(isSelected ? AppTheme.accentStrong : AppTheme.surfaceMuted)
+          +            )
+          +        }
+          +        .buttonStyle(.plain)
+          +        .accessibilityLabel(mode.title)
+          +    }
+          +
+          +    private func readySection(_ session: CameraSession) -> some View {        CustomCard {
+                       VStack(alignment: .leading, spacing: 16) {
+                           HStack(alignment: .center, spacing: 12) {
+                               Image(systemName: "camera.fill")
+          @@ -157,6 +267,6 @@ struct ConnectionSetupView: View {
+               }
+           
+               private var primaryActionTitle: String {
+          -        "连接相机"
+          +        "用 \(transportMode.shortTitle) 模式连接相机"
+               }
+           }
+          diff --git a/Features/ConnectionSetup/ConnectionViewModel.swift b/Features/ConnectionSetup/ConnectionViewModel.swift
+          index f3c3fdb..1755160 100644
+          --- a/Features/ConnectionSetup/ConnectionViewModel.swift
+          +++ b/Features/ConnectionSetup/ConnectionViewModel.swift
+          @@ -35,35 +35,83 @@ final class ConnectionViewModel: ObservableObject {
+           
+                   let config = preferencesStore.loadConnectionConfig()
+                   self.transportMode = config.transportMode
+          -        self.hostInput = config.host
+          -        self.portInput = String(config.port)
+                   self.autoExportToPhotoLibrary = config.autoExportToPhotoLibrary
+                   self.prioritizeJPEGDownloads = config.prioritizeJPEGDownloads
+           
+          -        if let defaultHost = transportMode.defaultHost {
+          -            self.hostInput = defaultHost
+          -        }
+          -        self.portInput = String(transportMode.defaultPort)
+          +        let configHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
+          +        self.hostInput = configHost.isEmpty ? (config.transportMode.defaultHost ?? "") : configHost
+          +        self.portInput = String(config.port > 0 ? config.port : config.transportMode.defaultPort)
+               }
+           
+               var canAttemptConnection: Bool {
+                   true
+               }
+           
+          +    /// 当前生效的相机地址：AP 模式使用固定地址，STA / USB 使用输入框里的地址。
+          +    var resolvedHost: String {
+          +        if let defaultHost = transportMode.defaultHost {
+          +            return defaultHost
+          +        }
+          +        return hostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+          +    }
+          +
+          +    var resolvedPort: Int {
+          +        Int(portInput.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { port in
+          +            (1...65535).contains(port) ? port : nil
+          +        } ?? transportMode.defaultPort
+          +    }
+          +
+               var connectionTargetDescription: String {
+          -        let host = transportMode.defaultHost ?? hostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+          -        return "\(host):\(transportMode.defaultPort)"
+          +        let host = resolvedHost
+          +        if host.isEmpty {
+          +            return "未填写地址"
+          +        }
+          +        return "\(host):\(resolvedPort)"
+          +    }
+          +
+          +    var transportModeSupportsConnection: Bool {
+          +        transportMode.isSupportedOnIOS
+               }
+           
+               func bootstrapIfNeeded() async {
+                   guard !didBootstrap else { return }
+                   didBootstrap = true
+          -        shell.appendLog("应用已初始化。")
+          +        shell.appendLog("应用已初始化，当前连接方式：\(transportMode.title)。")
+          +    }
+          +
+          +    func setTransportMode(_ mode: CameraTransportMode) {
+          +        guard mode != transportMode else { return }
+          +        transportMode = mode
+          +
+          +        if let defaultHost = mode.defaultHost {
+          +            hostInput = defaultHost
+          +        } else if !mode.requiresManualHost {
+          +            hostInput = ""
+          +        }
+          +
+          +        portInput = String(mode.defaultPort)
+          +        persistConfiguration()
+          +        shell.appendLog("连接方式已切换为\(mode.title)。")
+          +
+          +        if let reason = mode.unsupportedReason {
+          +            shell.appendLog(reason)
+          +        }
+          +    }
+          +
+          +    func setHostInput(_ value: String) {
+          +        hostInput = value
+          +        persistConfiguration()
+          +    }
+          +
+          +    func setPortInput(_ value: String) {
+          +        portInput = value
+          +        persistConfiguration()
+               }
+           
+               func setAutoExportToPhotoLibrary(_ isEnabled: Bool) {
+                   autoExportToPhotoLibrary = isEnabled
+                   persistConfiguration()
+          +        shell.appendLog(isEnabled ? "已开启下载后自动保存到系统相册。" : "已关闭自动保存，下载仅保留在应用本地。")
+               }
+           
+               func setPrioritizeJPEGDownloads(_ isEnabled: Bool) {
+          @@ -73,6 +121,15 @@ final class ConnectionViewModel: ObservableObject {
+           
+               @discardableResult
+               func connect() async -> Bool {
+          +        if let reason = transportMode.unsupportedReason {
+          +            workflowState = .error
+          +            lastSummary = reason
+          +            shell.appendLog(reason)
+          +            shell.showAlert(title: "\(transportMode.title) 暂不可用", message: reason)
+          +            Haptics.notification(.error)
+          +            return false
+          +        }
+          +
+                   let transport = transportFactory.makeTransport()
+           
+                   do {
+          @@ -85,7 +142,7 @@ final class ConnectionViewModel: ObservableObject {
+                       _ = sessionCoordinator.clearSession()
+                       await thumbnailService.clear()
+           
+          -            shell.appendLog("正在使用\(config.transportMode.title)建立连接...")
+          +            shell.appendLog("正在使用\(config.transportMode.title)建立连接：\(config.normalizedHost):\(config.port)...")
+                       AppLogger.transport.info("Connecting with mode \(config.transportMode.rawValue, privacy: .public)")
+                       let session = try await transport.connect(using: config)
+           
+          @@ -128,14 +185,13 @@ final class ConnectionViewModel: ObservableObject {
+               }
+           
+               private func validatedConfig() throws -> CameraConnectionConfig {
+          -        let port = transportMode.defaultPort
+          +        let port = resolvedPort
+                   guard (1...65535).contains(port) else {
+                       throw CameraAppError.invalidPort
+                   }
+           
+          -        let host = transportMode.defaultHost ?? hostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                   let config = CameraConnectionConfig(
+          -            host: host,
+          +            host: resolvedHost,
+                       port: port,
+                       transportMode: transportMode,
+                       autoExportToPhotoLibrary: autoExportToPhotoLibrary,
+          @@ -150,10 +206,9 @@ final class ConnectionViewModel: ObservableObject {
+               }
+           
+               private func persistConfiguration() {
+          -        let host = transportMode.defaultHost ?? hostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                   let config = CameraConnectionConfig(
+          -            host: host,
+          -            port: transportMode.defaultPort,
+          +            host: resolvedHost,
+          +            port: resolvedPort,
+                       transportMode: transportMode,
+                       autoExportToPhotoLibrary: autoExportToPhotoLibrary,
+                       prioritizeJPEGDownloads: prioritizeJPEGDownloads
+          diff --git a/Features/Downloads/DownloadManagerViewModel.swift b/Features/Downloads/DownloadManagerViewModel.swift
+          index ed0c071..fe588ec 100644
+          --- a/Features/Downloads/DownloadManagerViewModel.swift
+          +++ b/Features/Downloads/DownloadManagerViewModel.swift
+          @@ -23,6 +23,7 @@ final class DownloadManagerViewModel: ObservableObject {
+               @Published var activeDownloadProgress: ActiveDownloadProgress?
+               @Published var throughputReports: [DownloadThroughputReport] = []
+               @Published var isDownloading = false
+          +    @Published var exportingRecordIDs: Set<UUID> = []
+           
+               private let downloadStore: any DownloadStoring
+               private let photoLibraryExportService: any PhotoLibraryExporting
+          @@ -92,8 +93,56 @@ final class DownloadManagerViewModel: ObservableObject {
+                   }
+               }
+           
+          -    func loadPersistedQueue() async {
+          +    /// 把单条已下载记录保存到系统相册（用户可以随时手动触发，不必等下载时自动导出）。
+          +    func exportRecordToPhotoLibrary(_ record: DownloadRecord) async {
+          +        guard !exportingRecordIDs.contains(record.id) else { return }
+          +
+          +        exportingRecordIDs.insert(record.id)
+                   do {
+          +            try await photoLibraryExportService.exportFile(at: record.savedURL)
+          +            _ = try await downloadStore.markExported(recordID: record.id)
+          +            shell.appendLog("已将 \(record.fileName) 保存到系统相册。")
+          +            Haptics.notification(.success)
+          +        } catch {
+          +            let message = shell.handle(error)
+          +            shell.appendLog("\(record.fileName) 保存到系统相册失败：\(message)")
+          +            Haptics.notification(.error)
+          +        }
+          +        exportingRecordIDs.remove(record.id)
+          +        await refreshDownloads()
+          +    }
+          +
+          +    /// 批量把还没进相册的下载记录保存到系统相册。
+          +    func exportAllToPhotoLibrary() async {
+          +        let pendingRecords = downloads.filter { !$0.exportedToPhotoLibrary }
+          +        guard !pendingRecords.isEmpty else {
+          +            shell.appendLog("所有下载记录都已在系统相册中。")
+          +            return
+          +        }
+          +
+          +        shell.appendLog("开始把 \(pendingRecords.count) 个文件保存到系统相册...")
+          +        var successCount = 0
+          +        for record in pendingRecords {
+          +            guard !exportingRecordIDs.contains(record.id) else { continue }
+          +            exportingRecordIDs.insert(record.id)
+          +            do {
+          +                try await photoLibraryExportService.exportFile(at: record.savedURL)
+          +                _ = try await downloadStore.markExported(recordID: record.id)
+          +                successCount += 1
+          +            } catch {
+          +                shell.appendLog("\(record.fileName) 保存到系统相册失败：\(shell.userFacingMessage(for: error))")
+          +            }
+          +            exportingRecordIDs.remove(record.id)
+          +        }
+          +
+          +        await refreshDownloads()
+          +        shell.appendLog("已保存 \(successCount)/\(pendingRecords.count) 个文件到系统相册。")
+          +        if successCount > 0 {
+          +            Haptics.notification(.success)
+          +        }
+          +    }
+          +
+          +    func loadPersistedQueue() async {        do {
+                       let state = try await downloadStore.markInterruptedRunningJobs(reason: "下载在后台被中断，可重新继续。")
+                       applyQueueState(state)
+                   } catch {
+          diff --git a/Features/Downloads/DownloadRecordRow.swift b/Features/Downloads/DownloadRecordRow.swift
+          index 54cd689..e46741d 100644
+          --- a/Features/Downloads/DownloadRecordRow.swift
+          +++ b/Features/Downloads/DownloadRecordRow.swift
+          @@ -2,6 +2,8 @@ import SwiftUI
+           
+           struct DownloadRecordRow: View {
+               let record: DownloadRecord
+          +    var isExporting = false
+          +    var onExportToPhotoLibrary: (() -> Void)?
+           
+               var body: some View {
+                   HStack(spacing: 12) {
+          @@ -53,6 +55,24 @@ struct DownloadRecordRow: View {
+                           }
+                           .foregroundStyle(AppTheme.inkMuted)
+                       }
+          +
+          +            if !record.exportedToPhotoLibrary, let onExportToPhotoLibrary {
+          +                Button(action: onExportToPhotoLibrary) {
+          +                    if isExporting {
+          +                        ProgressView()
+          +                            .controlSize(.small)
+          +                    } else {
+          +                        Image(systemName: "photo.badge.arrow.down")
+          +                            .font(.system(size: 15, weight: .semibold))
+          +                    }
+          +                }
+          +                .buttonStyle(.borderless)
+          +                .foregroundStyle(AppTheme.accentStrong)
+          +                .frame(width: 32, height: 32)
+          +                .background(AppTheme.accentStrong.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+          +                .disabled(isExporting)
+          +                .accessibilityLabel("保存到相册")
+          +            }
+                   }
+                   .padding(.vertical, 4)
+               }
+          diff --git a/Features/Downloads/DownloadsContainerView.swift b/Features/Downloads/DownloadsContainerView.swift
+          index 367c3b9..8023e2c 100644
+          --- a/Features/Downloads/DownloadsContainerView.swift
+          +++ b/Features/Downloads/DownloadsContainerView.swift
+          @@ -35,6 +35,17 @@ struct DownloadsContainerView: View {
+                       },
+                       onClearFinishedJobs: {
+                           viewModel.clearFinishedJobs()
+          +            },
+          +            exportingRecordIDs: viewModel.exportingRecordIDs,
+          +            onExportRecord: { record in
+          +                Task {
+          +                    await viewModel.exportRecordToPhotoLibrary(record)
+          +                }
+          +            },
+          +            onExportAllToPhotoLibrary: {
+          +                Task {
+          +                    await viewModel.exportAllToPhotoLibrary()
+          +                }
+                       }
+                   )
+               }
+          diff --git a/Features/Downloads/DownloadsView.swift b/Features/Downloads/DownloadsView.swift
+          index d472edc..d95ed6f 100644
+          --- a/Features/Downloads/DownloadsView.swift
+          +++ b/Features/Downloads/DownloadsView.swift
+          @@ -19,6 +19,9 @@ struct DownloadsView: View {
+               let onCancelJob: (DownloadJob) -> Void
+               let onRetryJob: (DownloadJob) -> Void
+               let onClearFinishedJobs: () -> Void
+          +    let exportingRecordIDs: Set<UUID>
+          +    let onExportRecord: (DownloadRecord) -> Void
+          +    let onExportAllToPhotoLibrary: () -> Void
+           
+               var body: some View {
+                   ScrollView {
+          @@ -200,6 +203,33 @@ struct DownloadsView: View {
+                       SectionHeader(title: "最近完成")
+           
+                       CustomCard {
+          +                VStack(alignment: .leading, spacing: 14) {
+          +                    if !downloads.isEmpty {
+          +                        HStack(spacing: 8) {
+          +                            Text("\(exportedCount)/\(downloads.count) 个文件已保存到系统相册")
+          +                                .font(.system(.caption, design: .rounded))
+          +                                .foregroundStyle(AppTheme.inkMuted)
+          +
+          +                            Spacer()
+          +
+          +                            if downloads.contains(where: { !$0.exportedToPhotoLibrary }) {
+          +                                Button(action: onExportAllToPhotoLibrary) {
+          +                                    HStack(spacing: 4) {
+          +                                        Image(systemName: "photo.badge.arrow.down")
+          +                                        Text("全部存入相册")
+          +                                    }
+          +                                    .font(.system(.caption, design: .rounded).weight(.semibold))
+          +                                    .foregroundStyle(AppTheme.accentStrong)
+          +                                    .padding(.horizontal, 10)
+          +                                    .padding(.vertical, 6)
+          +                                    .background(AppTheme.accentStrong.opacity(0.12), in: Capsule())
+          +                                }
+          +                                .buttonStyle(.borderless)
+          +                            }
+          +                        }
+          +
+          +                        Divider()
+          +                    }
+                           if downloads.isEmpty {
+                               VStack(alignment: .center, spacing: 10) {
+                                   Image(systemName: "tray")
+          @@ -215,7 +245,13 @@ struct DownloadsView: View {
+                           } else {
+                               VStack(spacing: 0) {
+                                   ForEach(downloads) { record in
+          -                            DownloadRecordRow(record: record)
+          +                            DownloadRecordRow(
+          +                                record: record,
+          +                                isExporting: exportingRecordIDs.contains(record.id),
+          +                                onExportToPhotoLibrary: {
+          +                                    onExportRecord(record)
+          +                                }
+          +                            )
+           
+                                       if record.id != downloads.last?.id {
+                                           Divider()
+          @@ -224,6 +260,7 @@ struct DownloadsView: View {
+                                   }
+                               }
+                           }
+          +                }
+                       }
+                   }
+               }
+          diff --git a/Features/Settings/SettingsContainerView.swift b/Features/Settings/SettingsContainerView.swift
+          index 193df44..d203144 100644
+          --- a/Features/Settings/SettingsContainerView.swift
+          +++ b/Features/Settings/SettingsContainerView.swift
+          @@ -6,6 +6,7 @@ struct SettingsContainerView: View {
+           
+               var body: some View {
+                   SettingsView(
+          +            connectionViewModel: connectionViewModel,
+                       autoExportToPhotoLibrary: connectionViewModel.autoExportToPhotoLibrary,
+                       prioritizeJPEGDownloads: connectionViewModel.prioritizeJPEGDownloads,
+                       portInput: connectionViewModel.portInput,
+          diff --git a/Features/Settings/SettingsView.swift b/Features/Settings/SettingsView.swift
+          index 4f187d4..a5bfb03 100644
+          --- a/Features/Settings/SettingsView.swift
+          +++ b/Features/Settings/SettingsView.swift
+          @@ -1,6 +1,7 @@
+           import SwiftUI
+           
+           struct SettingsView: View {
+          +    @ObservedObject var connectionViewModel: ConnectionViewModel
+               let autoExportToPhotoLibrary: Bool
+               let prioritizeJPEGDownloads: Bool
+               let portInput: String
+          @@ -12,6 +13,7 @@ struct SettingsView: View {
+               var body: some View {
+                   ScrollView {
+                       LazyVStack(alignment: .leading, spacing: 24) {
+          +                connectionSection
+                           preferencesSection
+                           defaultsSection
+                           supportSection
+          @@ -24,6 +26,45 @@ struct SettingsView: View {
+                   .navigationBarTitleDisplayMode(.inline)
+               }
+           
+          +    private var connectionSection: some View {
+          +        VStack(alignment: .leading, spacing: 12) {
+          +            SectionHeader(title: "连接方式")
+          +
+          +            CustomCard {
+          +                VStack(alignment: .leading, spacing: 14) {
+          +                    GridRowItem(
+          +                        label: "当前模式",
+          +                        value: connectionViewModel.transportMode.title,
+          +                        systemImage: connectionViewModel.transportMode.systemImage
+          +                    )
+          +
+          +                    GridRowItem(
+          +                        label: "目标地址",
+          +                        value: connectionViewModel.connectionTargetDescription,
+          +                        systemImage: "network"
+          +                    )
+          +
+          +                    Divider()
+          +
+          +                    NavigationLink {
+          +                        ConnectionModeSettingsView(connectionViewModel: connectionViewModel)
+          +                    } label: {
+          +                        HStack(spacing: 8) {
+          +                            Image(systemName: "swap.horizontal")
+          +                            Text("切换 AP / STA / USB 连接方式")
+          +                            Spacer()
+          +                            Image(systemName: "chevron.right")
+          +                                .font(.system(size: 12, weight: .bold))
+          +                                .foregroundStyle(AppTheme.inkMuted)
+          +                        }
+          +                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+          +                        .foregroundStyle(AppTheme.accentStrong)
+          +                    }
+          +                }
+          +            }
+          +        }
+          +    }
+          +
+               private var preferencesSection: some View {
+                   VStack(alignment: .leading, spacing: 12) {
+                       SectionHeader(title: "下载行为")
+          @@ -31,7 +72,7 @@ struct SettingsView: View {
+                       CustomCard {
+                           VStack(alignment: .leading, spacing: 14) {
+                               Toggle(
+          -                        "允许自动导出到系统相册",
+          +                        "下载后自动保存到系统相册",
+                                   isOn: Binding(
+                                       get: { autoExportToPhotoLibrary },
+                                       set: { onSetAutoExportToPhotoLibrary($0) }
+          @@ -40,6 +81,11 @@ struct SettingsView: View {
+                               .font(.system(.body, design: .rounded).weight(.semibold))
+                               .tint(AppTheme.accentStrong)
+           
+          +                    Text("开启后，每张下载完成的照片/视频会自动写入系统「照片」App；关闭时仍可在「下载」页点单条右侧的相册按钮或「全部存入相册」手动保存。")
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +                        .fixedSize(horizontal: false, vertical: true)
+          +
+                               Divider()
+           
+                               VStack(alignment: .leading, spacing: 8) {
+          @@ -130,13 +176,11 @@ struct SettingsView: View {
+               }
+           
+               private var resolvedTarget: String {
+          -        let host = hostInput.isEmpty ? (CameraTransportMode.experimentalNikon.defaultHost ?? "192.168.1.1") : hostInput
+          -        let port = portInput.isEmpty ? String(CameraTransportMode.experimentalNikon.defaultPort) : portInput
+          -        return "\(host):\(port)"
+          +        connectionViewModel.connectionTargetDescription
+               }
+           
+               private var exportSummary: String {
+          -        autoExportToPhotoLibrary ? "下载后同步到系统相册" : "仅保留在应用本地"
+          +        autoExportToPhotoLibrary ? "下载后自动保存到系统相册" : "仅保留在应用本地（可在下载页手动存入相册）"
+               }
+           
+               private var downloadPrioritySummary: String {
+USERPATCH
+          git apply --verbose "$RUNNER_TEMP/user-features.patch"
+          cp "$RUNNER_TEMP/user-features.patch" "$GITHUB_WORKSPACE/result/user-features.patch"
+
+      - name: 生成 Xcode 工程
+        working-directory: source
+        run: |
+          set -euo pipefail
+          xcodegen generate 2>&1 | tee "$GITHUB_WORKSPACE/result/generate.log"
+
+      - name: 使用 iOS 真机 SDK 编译并关闭签名
+        working-directory: source
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project NikonConnectIOS.xcodeproj \
+            -scheme NikonConnectIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/NikonConnectDerivedData" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= \
+            build 2>&1 | tee "$GITHUB_WORKSPACE/result/build.log"
+
+      - name: 检查真机架构和未签名状态并打包 IPA
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/NikonConnectDerivedData/Build/Products/Release-iphoneos/Nikon Connect.app"
+          test -d "$app"
+          test -f "$app/Assets.car"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          test -f "$app/$executable"
+          /usr/bin/lipo "$app/$executable" -verify_arch arm64
+          xcrun vtool -show-build "$app/$executable" >> "$GITHUB_WORKSPACE/result/build-info.txt"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist" >> "$GITHUB_WORKSPACE/result/build-info.txt"
+          if /usr/bin/codesign --display "$app" >/dev/null 2>&1; then
+            echo '发现主应用包含签名，停止输出。'
+            exit 1
+          fi
+          find "$app" -type d -name '*.appex' -print0 | while IFS= read -r -d '' extension; do
+            if /usr/bin/codesign --display "$extension" >/dev/null 2>&1; then
+              echo "发现扩展包含签名，停止输出: $extension"
+              exit 1
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/NikonConnectIPA/Payload"
+          /usr/bin/ditto "$app" "$RUNNER_TEMP/NikonConnectIPA/Payload/Nikon Connect.app"
+          cd "$RUNNER_TEMP/NikonConnectIPA"
+          /usr/bin/ditto -c -k --keepParent Payload "$GITHUB_WORKSPACE/result/NikonConnect-user-features.ipa"
+          cd "$GITHUB_WORKSPACE/result"
+          /usr/bin/shasum -a 256 NikonConnect-user-features.ipa > SHA256SUMS.txt
+
+      - name: 提供 IPA 下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: NikonConnect-user-features-IPA
+          path: |
+            result/NikonConnect-user-features.ipa
+            result/SHA256SUMS.txt
+            result/build-info.txt
+            result/user-features.patch
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 保存构建日志供排错
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NikonConnect-user-features-logs
+          path: |
+            result/*.log
+            result/build-info.txt
+          if-no-files-found: warn
+          retention-days: 7
