@@ -1,0 +1,8 @@
+name: probe2
+on:
+  workflow_dispatch:
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uname -a
