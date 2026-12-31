@@ -6030,7 +6030,8 @@ jobs:
           +        PRODUCT_BUNDLE_IDENTIFIER: com.yaoyihan.NikonConnectIOSTests
           +        GENERATE_INFOPLIST_FILE: YES
           +        BUNDLE_LOADER: "$(TEST_HOST)"
-          +        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CConnect.app/CConnect"USERPATCH
+          +        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CConnect.app/CConnect"
+          USERPATCH
           git apply --verbose "$RUNNER_TEMP/cconnect.patch"
           cp "$RUNNER_TEMP/cconnect.patch" "$GITHUB_WORKSPACE/result/cconnect.patch"
 
