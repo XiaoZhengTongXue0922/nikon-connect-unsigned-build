@@ -818,7 +818,7 @@ jobs:
           +    var supportedOperations: Set<UInt16>
           +}
           diff --git a/Domain/CameraTransportMode.swift b/Domain/CameraTransportMode.swift
-          index 643eaaacd8c60344f524b1cdc0b4a9987a25fb44..9302bcd0c1bc42b6ee9e9e79b9a96301fa814f33 100644
+          index 643eaaacd8c60344f524b1cdc0b4a9987a25fb44..bd4c68046b46f800aca548a44359e79a54057e90 100644
           --- a/Domain/CameraTransportMode.swift
           +++ b/Domain/CameraTransportMode.swift
           @@ -1,22 +1,117 @@
@@ -865,7 +865,7 @@ jobs:
           +        case .experimentalNikon:
           +            return "iPhone 先连上相机自己开的热点，App 通过 192.168.1.1:15740 建立 PTP/IP 连接。"
           +        case .staMode:
-          +            return "相机和 iPhone 连到同一个路由器，App 直接访问相机的局域网地址（例如 192.168.1.50:15740）。传输更稳，也不影响 iPhone 上网。"
+          +            return "相机和 iPhone 连到同一个路由器后，App 自动扫描局域网找到相机并确认连接（也可手动填 IP）。链路带宽更高，传输更快，也不影响 iPhone 上网。"
           +        case .usbMode:
           +            return "用数据线连接相机与 iPhone。iOS 只允许 MFi 认证应用走 ExternalAccessory 通道访问 USB 设备，未签名包无法建立连接。"
           +        }
@@ -876,7 +876,7 @@ jobs:
           +        case .experimentalNikon:
           +            return "请在系统设置里先连上相机 Wi-Fi，再点“连接相机”。"
           +        case .staMode:
-          +            return "请在相机菜单里把 Wi-Fi 设为“连接到智能设备/基站(STA)”，并在下面填入相机的局域网 IP。"
+          +            return "先在相机菜单里把 Wi‑Fi 设为“连接到智能设备/基站(STA)”，然后回到这里点“扫描局域网相机”，App 会自动找到并连上；固定 IP 也可以手动填。"
           +        case .usbMode:
           +            return "iOS 上没有 MFi 授权就无法通过 USB 读取相机。这个模式会保留入口，但连接时会直接提示限制；需要传输照片请改用 AP 或 STA 模式。"
           +        }
@@ -976,10 +976,10 @@ jobs:
           -
           diff --git a/Features/ConnectionSetup/ConnectionModeSettingsView.swift b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..b1a494bb182c68875ed8400b4b4046d68e96229f
+          index 0000000000000000000000000000000000000000..4f369d1d8f0b07ed0064a186f437231a804d761d
           --- /dev/null
           +++ b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
-          @@ -0,0 +1,166 @@
+          @@ -0,0 +1,244 @@
           +import SwiftUI
           +
           +/// 连接方式与地址设置页：AP / STA / USB 三种模式 + 手动填写相机地址。
@@ -993,6 +993,9 @@ jobs:
           +        ScrollView {
           +            LazyVStack(alignment: .leading, spacing: 24) {
           +                modeSection
+          +                if connectionViewModel.transportMode == .staMode {
+          +                    scanSection
+          +                }
           +                addressSection
           +                noteSection
           +            }
@@ -1124,6 +1127,81 @@ jobs:
           +        }
           +    }
           +
+          +    private var scanSection: some View {
+          +        VStack(alignment: .leading, spacing: 12) {
+          +            SectionHeader(title: "自动发现相机")
+          +
+          +            CustomCard {
+          +                VStack(alignment: .leading, spacing: 12) {
+          +                    Text("手机和相机连在同一个 Wi‑Fi 时，点一下就开始扫描整个局域网，找到的相机会列在下面，点它就自动连上。")
+          +                        .font(.system(.caption, design: .rounded))
+          +                        .foregroundStyle(AppTheme.inkMuted)
+          +                        .fixedSize(horizontal: false, vertical: true)
+          +
+          +                    SecondaryActionButton(
+          +                        title: connectionViewModel.isScanningNetwork ? "正在搜索…" : "扫描局域网相机",
+          +                        systemImage: "dot.radiowaves.left.and.right",
+          +                        isEnabled: !connectionViewModel.isScanningNetwork,
+          +                        expands: true,
+          +                        action: {
+          +                            Task { await connectionViewModel.scanLocalNetwork() }
+          +                        }
+          +                    )
+          +
+          +                    if connectionViewModel.isScanningNetwork {
+          +                        ProgressView(value: connectionViewModel.networkScanProgress)
+          +                            .tint(AppTheme.accentStrong)
+          +                    }
+          +
+          +                    if let status = connectionViewModel.networkScanStatus {
+          +                        Text(status)
+          +                            .font(.system(.caption2, design: .rounded))
+          +                            .foregroundStyle(AppTheme.inkMuted)
+          +                            .fixedSize(horizontal: false, vertical: true)
+          +                    }
+          +
+          +                    if !connectionViewModel.discoveredCameras.isEmpty {
+          +                        VStack(spacing: 8) {
+          +                            ForEach(connectionViewModel.discoveredCameras) { camera in
+          +                                Button {
+          +                                    Task { await connectionViewModel.connect(to: camera) }
+          +                                    Haptics.impact(.light)
+          +                                } label: {
+          +                                    HStack(spacing: 10) {
+          +                                        Image(systemName: "camera.metering.center.weighted")
+          +                                            .font(.system(size: 14, weight: .semibold))
+          +                                            .foregroundStyle(AppTheme.surface)
+          +                                            .frame(width: 30, height: 30)
+          +                                            .background(AppTheme.accentStrong, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+          +
+          +                                        VStack(alignment: .leading, spacing: 2) {
+          +                                            Text(camera.name.isEmpty ? "Nikon 相机" : camera.name)
+          +                                                .font(.system(.footnote, design: .rounded).weight(.semibold))
+          +                                                .foregroundStyle(AppTheme.ink)
+          +                                            Text("\(camera.host):\(camera.port)")
+          +                                                .font(.system(.caption2, design: .monospaced))
+          +                                                .foregroundStyle(AppTheme.inkMuted)
+          +                                        }
+          +
+          +                                        Spacer()
+          +
+          +                                        Text(connectionViewModel.isWorking ? "连接中…" : "连接")
+          +                                            .font(.system(size: 11, design: .rounded).weight(.bold))
+          +                                            .foregroundStyle(AppTheme.accentStrong)
+          +                                    }
+          +                                    .padding(10)
+          +                                    .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          +                                }
+          +                                .buttonStyle(.plain)
+          +                                .disabled(connectionViewModel.isWorking)
+          +                            }
+          +                        }
+          +                    }
+          +                }
+          +            }
+          +        }
+          +    }
+          +
           +    private var noteSection: some View {
           +        VStack(alignment: .leading, spacing: 12) {
           +            SectionHeader(title: "说明")
@@ -1137,7 +1215,7 @@ jobs:
           +
           +                    Divider()
           +
-          +                    Text("STA 模式下相机需要加入同一个路由器：在相机菜单里选择「连接至智能设备 → 通过 Wi‑Fi 连接到路由器」，然后到相机网络信息里查看分配到的 IP 地址并填到这里。")
+          +                    Text("STA 模式下相机需要加入同一个路由器：在相机菜单里选择「连接至智能设备 → 通过 Wi‑Fi 连接到路由器」。连好之后不用手填 IP —— 点上面的「扫描局域网相机」，App 会自动找到并确认连接；手动填地址只是给固定 IP 的场景留的后路。")
           +                        .font(.system(.caption, design: .rounded))
           +                        .foregroundStyle(AppTheme.inkMuted)
           +                        .fixedSize(horizontal: false, vertical: true)
@@ -1292,10 +1370,21 @@ jobs:
                }
            }
           diff --git a/Features/ConnectionSetup/ConnectionViewModel.swift b/Features/ConnectionSetup/ConnectionViewModel.swift
-          index f3c3fdb959e74ecaebe0e3a5faa2324a5cf48841..a18e2305e158eb204d6ba4c289341627975861b1 100644
+          index f3c3fdb959e74ecaebe0e3a5faa2324a5cf48841..305fcdbf8e6337c5592274a212c1e64d619e9eb2 100644
           --- a/Features/ConnectionSetup/ConnectionViewModel.swift
           +++ b/Features/ConnectionSetup/ConnectionViewModel.swift
-          @@ -35,35 +35,83 @@ final class ConnectionViewModel: ObservableObject {
+          @@ -12,6 +12,10 @@ final class ConnectionViewModel: ObservableObject {
+               @Published var activeSession: CameraSession?
+               @Published var lastSummary = "先在系统设置里连接 Nikon 相机的 Wi‑Fi，然后回到这里开始。"
+               @Published var isWorking = false
+          +    @Published var discoveredCameras: [DiscoveredCamera] = []
+          +    @Published var isScanningNetwork = false
+          +    @Published var networkScanStatus: String?
+          +    @Published var networkScanProgress: Double = 0
+           
+               private let preferencesStore: any AppPreferencesStoring
+               private let transportFactory: any CameraTransportFactoryProtocol
+          @@ -35,35 +39,130 @@ final class ConnectionViewModel: ObservableObject {
            
                    let config = preferencesStore.loadConnectionConfig()
                    self.transportMode = config.transportMode
@@ -1379,6 +1468,53 @@ jobs:
           +    func setPortInput(_ value: String) {
           +        portInput = value
           +        persistConfiguration()
+          +    }
+          +
+          +    // MARK: - STA 局域网自动发现
+          +
+          +    /// 扫描同一 Wi‑Fi 下的相机（PTP/IP 15740），把结果同步到列表。
+          +    /// - Returns: 是否至少发现一台相机。
+          +    @discardableResult
+          +    func scanLocalNetwork() async -> Bool {
+          +        guard !isScanningNetwork else { return !discoveredCameras.isEmpty }
+          +
+          +        isScanningNetwork = true
+          +        discoveredCameras = []
+          +        networkScanProgress = 0
+          +        networkScanStatus = "正在搜索同一 Wi‑Fi 下的相机…"
+          +        shell.appendLog("开始扫描局域网，查找 PTP/IP 端口 \(resolvedPort) 的相机。")
+          +
+          +        let scanner = CameraLANScanner(port: resolvedPort)
+          +        let cameras = await scanner.scan { [weak self] completed, total in
+          +            guard let self, total > 0 else { return }
+          +            self.networkScanProgress = Double(completed) / Double(total)
+          +            self.networkScanStatus = "已扫描 \(completed)/\(total) 个地址，发现 \(self.discoveredCameras.count) 台相机…"
+          +        }
+          +
+          +        discoveredCameras = cameras
+          +        isScanningNetwork = false
+          +        networkScanProgress = 1
+          +
+          +        if cameras.isEmpty {
+          +            networkScanStatus = "没找到相机。请确认相机已进入「连接至智能设备 → Wi‑Fi 连接到路由器」，且手机与相机在同一个 Wi‑Fi。"
+          +            shell.appendLog("局域网扫描结束：未发现相机。")
+          +        } else {
+          +            networkScanStatus = "找到 \(cameras.count) 台相机，点一下即可连接。"
+          +            shell.appendLog("局域网扫描结束：\(cameras.map(\.label).joined(separator: "、"))。")
+          +            Haptics.notification(.success)
+          +        }
+          +
+          +        return !cameras.isEmpty
+          +    }
+          +
+          +    /// 选中扫描到的相机：写回地址并立即连接。
+          +    @discardableResult
+          +    func connect(to camera: DiscoveredCamera) async -> Bool {
+          +        hostInput = camera.host
+          +        portInput = String(camera.port)
+          +        persistConfiguration()
+          +        shell.appendLog("已选择相机 \(camera.label)。")
+          +        return await connect()
                }
            
                func setAutoExportToPhotoLibrary(_ isEnabled: Bool) {
@@ -1388,7 +1524,7 @@ jobs:
                }
            
                func setPrioritizeJPEGDownloads(_ isEnabled: Bool) {
-          @@ -73,6 +121,15 @@ final class ConnectionViewModel: ObservableObject {
+          @@ -73,6 +172,52 @@ final class ConnectionViewModel: ObservableObject {
            
                @discardableResult
                func connect() async -> Bool {
@@ -1401,10 +1537,47 @@ jobs:
           +            return false
           +        }
           +
+          +        // STA 模式：地址空着就直接扫局域网，扫到就用第一台，实现“手机与相机同 Wi‑Fi 即自动发现并连接”。
+          +        if transportMode == .staMode && resolvedHost.isEmpty {
+          +            let hasCamera = await scanLocalNetwork()
+          +            guard hasCamera, let camera = discoveredCameras.first else {
+          +                workflowState = .error
+          +                lastSummary = networkScanStatus ?? "没有在局域网里找到相机。"
+          +                shell.appendLog(lastSummary)
+          +                shell.showAlert(title: "未发现相机", message: lastSummary)
+          +                Haptics.notification(.error)
+          +                return false
+          +            }
+          +            hostInput = camera.host
+          +            portInput = String(camera.port)
+          +            persistConfiguration()
+          +            shell.appendLog("自动选中相机 \(camera.label)，开始连接。")
+          +        }
+          +
+          +        let didConnect = await performConnect()
+          +
+          +        // STA 模式兜底：手动填的地址（旧 IP）连不上时，再扫一次局域网，扫到就换过去重试。
+          +        if !didConnect && transportMode == .staMode && !isScanningNetwork {
+          +            shell.appendLog("原地址连接失败，正在重新扫描局域网…")
+          +            let hasCamera = await scanLocalNetwork()
+          +
+          +            if hasCamera, let camera = discoveredCameras.first {
+          +                hostInput = camera.host
+          +                portInput = String(camera.port)
+          +                persistConfiguration()
+          +                shell.appendLog("改为连接 \(camera.label) 重试。")
+          +                return await performConnect()
+          +            }
+          +        }
+          +
+          +        return didConnect
+          +    }
+          +
+          +    private func performConnect() async -> Bool {
                    let transport = transportFactory.makeTransport()
            
                    do {
-          @@ -85,7 +142,7 @@ final class ConnectionViewModel: ObservableObject {
+          @@ -85,7 +230,7 @@ final class ConnectionViewModel: ObservableObject {
                        _ = sessionCoordinator.clearSession()
                        await thumbnailService.clear()
            
@@ -1413,7 +1586,7 @@ jobs:
                        AppLogger.transport.info("Connecting with mode \(config.transportMode.rawValue, privacy: .public)")
                        let session = try await transport.connect(using: config)
            
-          @@ -128,14 +185,13 @@ final class ConnectionViewModel: ObservableObject {
+          @@ -128,14 +273,13 @@ final class ConnectionViewModel: ObservableObject {
                }
            
                private func validatedConfig() throws -> CameraConnectionConfig {
@@ -1430,7 +1603,7 @@ jobs:
                        port: port,
                        transportMode: transportMode,
                        autoExportToPhotoLibrary: autoExportToPhotoLibrary,
-          @@ -150,10 +206,9 @@ final class ConnectionViewModel: ObservableObject {
+          @@ -150,10 +294,9 @@ final class ConnectionViewModel: ObservableObject {
                }
            
                private func persistConfiguration() {
@@ -2175,10 +2348,10 @@ jobs:
           +}
           diff --git a/Features/MediaViewer/PhotoEditorView.swift b/Features/MediaViewer/PhotoEditorView.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..0cb46fcdeb37e84a91175943bb6394132fe43051
+          index 0000000000000000000000000000000000000000..6481b88ba7b2c92e018b4a92262488251b1c9337
           --- /dev/null
           +++ b/Features/MediaViewer/PhotoEditorView.swift
-          @@ -0,0 +1,313 @@
+          @@ -0,0 +1,378 @@
           +import SwiftUI
           +#if canImport(UIKit)
           +import UIKit
@@ -2195,6 +2368,11 @@ jobs:
           +
           +    @State private var recipe = PhotoEditRecipe()
           +    @State private var image: UIImage?
+          +    /// 降采样后的原图（预览用，长边 ≤ 1600px）及其 JPEG 数据。
+          +    @State private var previewBase: UIImage?
+          +    @State private var previewBaseData: Data?
+          +    /// 应用滤镜/色彩调整后的预览图，切换滤镜时实时刷新。
+          +    @State private var previewImage: UIImage?
           +    @State private var viewportSize: CGSize = .zero
           +    @State private var isSaving = false
           +    @State private var message: String?
@@ -2253,6 +2431,46 @@ jobs:
           +            }
           +        }
           +        .task { await loadImage() }
+          +        // 滤镜或三个滑杆变化时重算预览，保证“点滤镜后画面立刻变”。
+          +        .task(id: previewSignature) { await refreshPreview() }
+          +    }
+          +
+          +    /// 只包含影响画面的参数，拖动缩放/旋转/裁剪不触发重算。
+          +    private var previewSignature: String {
+          +        let brightness = Int((recipe.brightness * 100).rounded())
+          +        let contrast = Int((recipe.contrast * 100).rounded())
+          +        let saturation = Int((recipe.saturation * 100).rounded())
+          +        return "\(recipe.filter.rawValue)|\(brightness)|\(contrast)|\(saturation)"
+          +    }
+          +
+          +    private var hasVisualEffects: Bool {
+          +        recipe.filter != .none
+          +            || abs(recipe.brightness) > 0.001
+          +            || abs(recipe.contrast - 1) > 0.001
+          +            || abs(recipe.saturation - 1) > 0.001
+          +    }
+          +
+          +    private func refreshPreview() async {
+          +        guard let previewBaseData else { return }
+          +
+          +        guard hasVisualEffects else {
+          +            previewImage = nil
+          +            return
+          +        }
+          +
+          +        // 连续拖动滑杆时，等一小会儿再渲染，避免每次微调都排队。
+          +        try? await Task.sleep(nanoseconds: 60_000_000)
+          +        guard !Task.isCancelled else { return }
+          +
+          +        let snapshot = recipe
+          +        let rendered = await Task.detached(priority: .userInitiated) { () -> Data? in
+          +            MediaEditService.renderPreviewData(previewBaseData, recipe: snapshot)
+          +        }.value
+          +
+          +        guard !Task.isCancelled else { return }
+          +        if let rendered {
+          +            previewImage = UIImage(data: rendered)
+          +        }
           +    }
           +
           +    // MARK: - 画布
@@ -2266,8 +2484,8 @@ jobs:
           +            ZStack {
           +                Color.black
           +
-          +                if let image {
-          +                    Image(uiImage: image)
+          +                if let displayedImage {
+          +                    Image(uiImage: displayedImage)
           +                        .resizable()
           +                        .scaledToFill()
           +                        .frame(width: fitted.width, height: fitted.height)
@@ -2319,6 +2537,11 @@ jobs:
           +        }
           +        .frame(height: 320)
           +        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+          +    }
+          +
+          +    /// 画布显示：优先用滤镜后的预览图，其次降采样原图，最后才是全尺寸原图。
+          +    private var displayedImage: UIImage? {
+          +        previewImage ?? previewBase ?? image
           +    }
           +
           +    private var aspectRow: some View {
@@ -2418,12 +2641,27 @@ jobs:
           +    private func loadImage() async {
           +        guard image == nil else { return }
           +
-          +        if let originalData, let decoded = UIImage(data: originalData) {
+          +        let data = originalData ?? (try? Data(contentsOf: url))
+          +
+          +        if let data, let decoded = UIImage(data: data) {
           +            image = decoded
+          +
+          +            let previewData = await Task.detached(priority: .userInitiated) { () -> Data? in
+          +                guard let thumbnail = MediaEditService.makePreviewImage(from: data, maxDimension: 1600) else {
+          +                    return nil
+          +                }
+          +                return thumbnail.jpegData(compressionQuality: 0.92)
+          +            }.value
+          +
+          +            if let previewData {
+          +                previewBaseData = previewData
+          +                previewBase = UIImage(data: previewData)
+          +            }
           +            return
           +        }
           +
           +        image = LocalMediaThumbnailService.fullImage(for: url)
+          +        previewBase = image
           +    }
           +
           +    @MainActor
@@ -2494,10 +2732,10 @@ jobs:
           +}
           diff --git a/Features/MediaViewer/VideoTrimEditorView.swift b/Features/MediaViewer/VideoTrimEditorView.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..2c43f7ac99f9329a0e7a837f921751409316c1bd
+          index 0000000000000000000000000000000000000000..e63ecdfa24873dcfc1e97cdd3994058ffcdf3bbd
           --- /dev/null
           +++ b/Features/MediaViewer/VideoTrimEditorView.swift
-          @@ -0,0 +1,168 @@
+          @@ -0,0 +1,169 @@
           +import AVKit
           +import SwiftUI
           +
@@ -2652,9 +2890,10 @@ jobs:
           +            )
           +
           +            let base = url.deletingPathExtension().lastPathComponent
+          +            let fileExtension = trimmedURL.pathExtension.isEmpty ? "mp4" : trimmedURL.pathExtension
           +            let savedURL = try await MediaActionCenter.shared.saveEditedFile(
           +                at: trimmedURL,
-          +                preferredName: "\(base)-剪辑.mp4",
+          +                preferredName: "\(base)-剪辑.\(fileExtension)",
           +                sourceIdentifier: url.lastPathComponent
           +            )
           +
@@ -3733,6 +3972,200 @@ jobs:
           +	<dict/>
           +</dict>
           +</plist>
+          diff --git a/Services/CameraLANScanner.swift b/Services/CameraLANScanner.swift
+          new file mode 100644
+          index 0000000000000000000000000000000000000000..65f1731e459883243ea830fae28d41fe20626d50
+          --- /dev/null
+          +++ b/Services/CameraLANScanner.swift
+          @@ -0,0 +1,188 @@
+          +import Darwin
+          +import Foundation
+          +
+          +/// 局域网里发现到的一台 PTP/IP 相机。
+          +struct DiscoveredCamera: Identifiable, Equatable, Sendable {
+          +    let host: String
+          +    let port: Int
+          +    let name: String
+          +
+          +    var id: String { "\(host):\(port)" }
+          +
+          +    var label: String {
+          +        name.isEmpty ? host : "\(name)（\(host)）"
+          +    }
+          +}
+          +
+          +/// STA 模式下的相机自动发现。
+          +///
+          +/// 做法参考 libgphoto2 的 PTP/IP 发现流程，并对家用路由器常见的 /24 网段做了穷举探测：
+          +/// 1. 用 getifaddrs 取到 iPhone 当前 Wi‑Fi 网卡的 IPv4 与掩码，生成本机所在 /24 的候选地址；
+          +/// 2. 并发（受限 40 路）对每个候选地址的 PTP/IP 端口（默认 15740）发起 TCP 连接；
+          +/// 3. 端口通则发送 PTP/IP `Init Command Request`，只有回 `Init Command Ack` 的才算相机，并从 Ack
+          +///    里取出相机型号/友好名，避免把路由器管理页等无关设备当成相机。
+          +struct CameraLANScanner: Sendable {
+          +    var port: Int = 15740
+          +    var connectTimeoutSeconds: Double = 0.9
+          +    var maximumConcurrency: Int = 40
+          +
+          +    /// 扫描本机所在局域网，返回确认过的相机列表。
+          +    func scan(onProgress: (@MainActor @Sendable (Int, Int) -> Void)? = nil) async -> [DiscoveredCamera] {
+          +        let targets = Self.candidateHosts()
+          +        guard !targets.isEmpty else { return [] }
+          +
+          +        var found: [DiscoveredCamera] = []
+          +        var completed = 0
+          +        let total = targets.count
+          +
+          +        await withTaskGroup(of: DiscoveredCamera?.self) { group in
+          +            var nextIndex = 0
+          +
+          +            func addNextTask() -> Bool {
+          +                guard nextIndex < targets.count else { return false }
+          +                let host = targets[nextIndex]
+          +                nextIndex += 1
+          +                group.addTask { [port, connectTimeoutSeconds] in
+          +                    await Self.probe(host: host, port: port, timeout: connectTimeoutSeconds)
+          +                }
+          +                return true
+          +            }
+          +
+          +            for _ in 0..<max(1, maximumConcurrency) {
+          +                if !addNextTask() { break }
+          +            }
+          +
+          +            while let result = await group.next() {
+          +                completed += 1
+          +                if let result {
+          +                    found.append(result)
+          +                }
+          +                if let onProgress {
+          +                    await onProgress(completed, total)
+          +                }
+          +                _ = addNextTask()
+          +            }
+          +        }
+          +
+          +        return found.sorted { lhs, rhs in
+          +            Self.numericOrder(lhs.host) < Self.numericOrder(rhs.host)
+          +        }
+          +    }
+          +
+          +    // MARK: - 单点探测
+          +
+          +    private static func probe(host: String, port: Int, timeout: Double) async -> DiscoveredCamera? {
+          +        let connection = PTPIPTCPConnection(host: host, port: UInt16(port))
+          +
+          +        do {
+          +            try await connection.open(timeoutSeconds: timeout)
+          +        } catch {
+          +            await connection.close()
+          +            return nil
+          +        }
+          +
+          +        do {
+          +            try await connection.send(
+          +                PTPIPBinary.encodeInitCommandRequest(guid: randomGUID(), friendlyName: "CConnect")
+          +            )
+          +            let packet = try await connection.receivePacket(timeoutSeconds: max(timeout, 1.2))
+          +            await connection.close()
+          +
+          +            guard packet.type == .initCommandAck else { return nil }
+          +
+          +            return DiscoveredCamera(host: host, port: port, name: friendlyName(fromAckPayload: packet.payload))
+          +        } catch {
+          +            await connection.close()
+          +            return nil
+          +        }
+          +    }
+          +
+          +    /// Init Command Ack 负载：ConnectionNumber(4) + ResponderGUID(16) + FriendlyName(UTF‑16LE, 以 0 结尾) + ProtocolVersion(4)
+          +    private static func friendlyName(fromAckPayload payload: Data) -> String {
+          +        guard payload.count > 20 else { return "" }
+          +        let nameData = payload.subdata(in: 20..<payload.count)
+          +        return PTPIPBinary.decodeUTF16NullTerminated(nameData)
+          +            .trimmingCharacters(in: .whitespacesAndNewlines)
+          +    }
+          +
+          +    private static func randomGUID() -> Data {
+          +        var bytes = [UInt8](repeating: 0, count: 16)
+          +        for index in 0..<bytes.count {
+          +            bytes[index] = UInt8.random(in: 0...255)
+          +        }
+          +        return Data(bytes)
+          +    }
+          +
+          +    // MARK: - 候选地址
+          +
+          +    private struct IPv4Interface: Sendable {
+          +        let address: String
+          +        let prefixLength: Int
+          +    }
+          +
+          +    /// 生成待探测地址：本机每个 Wi‑Fi/有线网卡的 /24 网段里除本机与广播地址外的全部地址。
+          +    static func candidateHosts() -> [String] {
+          +        var hosts: [String] = []
+          +        var seen = Set<String>()
+          +
+          +        for interface in localIPv4Interfaces() {
+          +            let parts = interface.address.split(separator: ".").compactMap { Int($0) }
+          +            guard parts.count == 4 else { continue }
+          +
+          +            // 家用路由器基本都是 /24；掩码更短时也仍按本机所在 /24 扫描，避免一次扫几千个地址。
+          +            let network = "\(parts[0]).\(parts[1]).\(parts[2])"
+          +            for last in 1...254 {
+          +                let candidate = "\(network).\(last)"
+          +                guard candidate != interface.address else { continue }
+          +                guard seen.insert(candidate).inserted else { continue }
+          +                hosts.append(candidate)
+          +            }
+          +        }
+          +
+          +        return hosts
+          +    }
+          +
+          +    private static func localIPv4Interfaces() -> [IPv4Interface] {
+          +        var results: [IPv4Interface] = []
+          +        var pointer: UnsafeMutablePointer<ifaddrs>?
+          +        guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
+          +        defer { freeifaddrs(pointer) }
+          +
+          +        var current: UnsafeMutablePointer<ifaddrs>? = first
+          +        while let entry = current {
+          +            let interface = entry.pointee
+          +            defer { current = interface.ifa_next }
+          +
+          +            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
+          +
+          +            let flags = Int32(interface.ifa_flags)
+          +            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
+          +
+          +            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+          +            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else {
+          +                continue
+          +            }
+          +
+          +            let ip = String(cString: host)
+          +            // 跳过链路本地地址（169.254.x.x），这类地址上不会有正常接路由器的相机。
+          +            guard !ip.hasPrefix("169.254.") else { continue }
+          +
+          +            var prefixLength = 24
+          +            if let netmask = interface.ifa_netmask {
+          +                prefixLength = netmask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { value in
+          +                    UInt32(bigEndian: value.pointee.sin_addr.s_addr).nonzeroBitCount
+          +                }
+          +            }
+          +
+          +            results.append(IPv4Interface(address: ip, prefixLength: prefixLength))
+          +        }
+          +
+          +        return results
+          +    }
+          +
+          +    private static func numericOrder(_ host: String) -> Int {
+          +        let parts = host.split(separator: ".").compactMap { Int($0) }
+          +        guard parts.count == 4 else { return 0 }
+          +        return parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3]
+          +    }
+          +}
           diff --git a/Services/CameraRemoteControlling.swift b/Services/CameraRemoteControlling.swift
           new file mode 100644
           index 0000000000000000000000000000000000000000..f98ac62a1527e922fb8f40f2074b60ea0519a7a4
@@ -4518,10 +4951,10 @@ jobs:
           +
           +extension DownloadStore: DownloadStoring {}
           diff --git a/Services/ExperimentalNikonTransport.swift b/Services/ExperimentalNikonTransport.swift
-          index 838a9867863896a26e8100d0614b4ad5471f0b83..e52657cd42daed7f81e22eaab75a79bb42e2fef3 100644
+          index 838a9867863896a26e8100d0614b4ad5471f0b83..7aba8df577899b8cd76a0941e0f46bfec4fbf79e 100644
           --- a/Services/ExperimentalNikonTransport.swift
           +++ b/Services/ExperimentalNikonTransport.swift
-          @@ -1,175 +1,176 @@
+          @@ -1,175 +1,185 @@
           -import Foundation
           -
           -actor ExperimentalNikonTransport: CameraTransport {
@@ -4704,6 +5137,10 @@ jobs:
           +    var session: PTPIPSession?
           +    private var pendingDiagnostics: [String] = []
           +
+          +    private static func describe(chunkSize: Int) -> String {
+          +        PTPIPSession.chunkSizeLabel(chunkSize)
+          +    }
+          +
           +    func connect(using config: CameraConnectionConfig) async throws -> CameraSession {
           +        let host = config.normalizedHost
           +        guard !host.isEmpty else {
@@ -4719,6 +5156,11 @@ jobs:
           +        }
           +
           +        let ptpSession = PTPIPSession(host: host, port: UInt16(config.port))
+          +        let tuning = TransferTuning.recommended(for: config.transportMode)
+          +        await ptpSession.applyTransferTuning(tuning)
+          +        pendingDiagnostics.append(
+          +            "传输策略（\(config.transportMode.shortTitle)）：分块 \(Self.describe(chunkSize: tuning.minimumChunkSize))–\(Self.describe(chunkSize: tuning.maximumChunkSize))，初始 \(Self.describe(chunkSize: tuning.initialChunkSize))。"
+          +        )
           +        do {
           +            let deviceInfo = try await ptpSession.establishConnection()
           +            session = ptpSession
@@ -4976,13 +5418,14 @@ jobs:
           +}
           diff --git a/Services/MediaEditService.swift b/Services/MediaEditService.swift
           new file mode 100644
-          index 0000000000000000000000000000000000000000..ac2213c26eecc262c25b0a20586bd51838ba94a7
+          index 0000000000000000000000000000000000000000..bd79baab970526dcdd8bff92caea657503b25a9b
           --- /dev/null
           +++ b/Services/MediaEditService.swift
-          @@ -0,0 +1,284 @@
+          @@ -0,0 +1,330 @@
           +import AVFoundation
           +import CoreImage
           +import Foundation
+          +import ImageIO
           +import UIKit
           +
           +/// 照片可选的裁剪比例。
@@ -5061,7 +5504,38 @@ jobs:
           +/// 本地照片/视频的编辑与导出。参考了开源方案（SwiftyCrop 的视口换算思路、AVFoundation 的区间导出用法），
           +/// 但只用系统框架实现，避免给构建引入第三方依赖。
           +enum MediaEditService {
+          +    /// 复用一个 CIContext：每次渲染都新建上下文会明显变慢，编辑预览又需要频繁重算。
+          +    nonisolated(unsafe) private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+          +
           +    // MARK: - 照片
+          +
+          +    /// 生成用于编辑预览的降采样图（长边不超过 maxDimension），避免每次切换滤镜都对几千万像素的图重算。
+          +    static func makePreviewImage(from data: Data, maxDimension: CGFloat = 1600) -> UIImage? {
+          +        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+          +            return UIImage(data: data)
+          +        }
+          +
+          +        let options: [CFString: Any] = [
+          +            kCGImageSourceCreateThumbnailFromImageAlways: true,
+          +            kCGImageSourceCreateThumbnailWithTransform: true,
+          +            kCGImageSourceShouldCacheImmediately: true,
+          +            kCGImageSourceThumbnailMaxPixelSize: max(320, Int(maxDimension))
+          +        ]
+          +
+          +        if let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+          +            return UIImage(cgImage: thumbnail, scale: 1, orientation: .up)
+          +        }
+          +
+          +        return UIImage(data: data)
+          +    }
+          +
+          +    /// 把当前滤镜 + 亮度/对比度/饱和度应用到降采样预览图上，返回 JPEG 数据（Data 便于跨线程传递）。
+          +    /// 编辑器每次切换滤镜/拖动滑杆都会调用它，只处理预览尺寸的图，所以可以直接实时刷新画面。
+          +    static func renderPreviewData(_ previewData: Data, recipe: PhotoEditRecipe) -> Data? {
+          +        guard let image = UIImage(data: previewData) else { return nil }
+          +        let filtered = apply(filters: recipe, to: image)
+          +        return filtered.jpegData(compressionQuality: 0.92)
+          +    }
           +
           +    /// 把原图数据按 recipe 渲染成新的 JPEG 数据。
           +    /// - Parameter viewportSize: 编辑器里预览视口的点尺寸，用来换算裁剪框。
@@ -5189,8 +5663,7 @@ jobs:
           +            )
           +        }
           +
-          +        let context = CIContext(options: [.useSoftwareRenderer: false])
-          +        guard let output = context.createCGImage(ciImage, from: ciImage.extent) else {
+          +        guard let output = ciContext.createCGImage(ciImage, from: ciImage.extent) else {
           +            return image
           +        }
           +
@@ -5199,7 +5672,13 @@ jobs:
           +
           +    // MARK: - 视频
           +
-          +    /// 按起止秒数裁剪视频，导出到临时目录（mp4）。
+          +    private static func makeExportSession(for asset: AVURLAsset, preset: String) -> AVAssetExportSession? {
+          +        AVAssetExportSession(asset: asset, presetName: preset)
+          +    }
+          +
+          +    // MARK: - 视频
+          +
+          +    /// 按起止秒数裁剪视频，导出到临时目录。
           +    static func exportTrimmedVideo(
           +        from url: URL,
           +        startSeconds: Double,
@@ -5218,15 +5697,24 @@ jobs:
           +            throw CameraAppError.fileSystemFailure("裁剪区间太短，至少保留 0.2 秒。")
           +        }
           +
-          +        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
+          +        let exportSession = makeExportSession(for: asset, preset: AVAssetExportPresetHighestQuality)
+          +            ?? makeExportSession(for: asset, preset: AVAssetExportPresetPassthrough)
+          +
+          +        guard let session = exportSession else {
           +            throw CameraAppError.fileSystemFailure("系统无法创建视频导出任务。")
           +        }
           +
+          +        // 相机录制的 MOV（H.264/HEVC）一般能导成 mp4，但为了不因为容器不支持而整体失败，按支持的格式回退。
+          +        let fileType: AVFileType = session.supportedFileTypes.contains(.mp4)
+          +            ? .mp4
+          +            : (session.supportedFileTypes.first ?? .mov)
+          +        let fileExtension = fileType == .mp4 ? "mp4" : "mov"
+          +
           +        let outputURL = FileManager.default.temporaryDirectory
-          +            .appendingPathComponent("trim-\(UUID().uuidString).mp4")
+          +            .appendingPathComponent("trim-\(UUID().uuidString).\(fileExtension)")
           +
           +        session.outputURL = outputURL
-          +        session.outputFileType = .mp4
+          +        session.outputFileType = fileType
           +        session.timeRange = CMTimeRange(
           +            start: CMTime(seconds: start, preferredTimescale: 600),
           +            duration: CMTime(seconds: end - start, preferredTimescale: 600)
@@ -7576,11 +8064,836 @@ jobs:
           +        }
           +    }
           +}
+          diff --git a/Services/PTPIPSession+Transfers.swift b/Services/PTPIPSession+Transfers.swift
+          index 75d7a18be54d426dc7cf6260092446fe4c8aa648..63dc1b100e8aa69ec63d8b7a08d23d086340d015 100644
+          --- a/Services/PTPIPSession+Transfers.swift
+          +++ b/Services/PTPIPSession+Transfers.swift
+          @@ -1,410 +1,410 @@
+          -import Foundation
+          -
+          -extension PTPIPSession {
+          -    func downloadAssetPayload(handle: UInt32, expectedByteSize: Int64?) async throws -> Data {
+          -        try ensureOpen()
+          -        switch downloadTransferMode(forExpectedByteSize: expectedByteSize) {
+          -        case .fullObject:
+          -            recordDiagnostic("开始整包下载对象 handle=\(handle)")
+          -            do {
+          -                return try await requestDataIn(
+          -                    operation: .getObject,
+          -                    transactionID: consumeTransactionID(),
+          -                    parameters: [handle]
+          -                )
+          -            } catch {
+          -                guard shouldFallbackToPartialDownload(after: error) else {
+          -                    throw error
+          -                }
+          -
+          -                let totalLength = try await resolvedExpectedByteSize(
+          -                    for: handle,
+          -                    expectedByteSize: expectedByteSize
+          -                )
+          -                recordDiagnostic(
+          -                    "整包下载失败，回退到分块续传 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(Self.defaultChunkSize))。"
+          -                )
+          -                return try await downloadAssetDataInChunks(
+          -                    handle: handle,
+          -                    totalLength: totalLength,
+          -                    initialChunkSize: Self.defaultChunkSize
+          -                )
+          -            }
+          -
+          -        case .partialObject(let initialChunkSize):
+          -            let totalLength = try await resolvedExpectedByteSize(
+          -                for: handle,
+          -                expectedByteSize: expectedByteSize
+          -            )
+          -            recordDiagnostic(
+          -                "开始分块下载对象 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(initialChunkSize))。"
+          -            )
+          -            return try await downloadAssetDataInChunks(
+          -                handle: handle,
+          -                totalLength: totalLength,
+          -                initialChunkSize: initialChunkSize
+          -            )
+          -        }
+          -    }
+          -
+          -    func downloadAssetToTemporaryFilePayload(
+          -        handle: UInt32,
+          -        suggestedFileName: String,
+          -        expectedByteSize: Int64?,
+          -        onProgress: (@Sendable (DownloadTransferProgress) async -> Void)?
+          -    ) async throws -> URL {
+          -        try ensureOpen()
+          -        switch downloadTransferMode(forExpectedByteSize: expectedByteSize) {
+          -        case .fullObject:
+          -            recordDiagnostic("开始流式整包下载对象 handle=\(handle)")
+          -            do {
+          -                return try await requestDataInToTemporaryFile(
+          -                    operation: .getObject,
+          -                    transactionID: consumeTransactionID(),
+          -                    parameters: [handle],
+          -                    suggestedFileName: suggestedFileName,
+          -                    expectedTotalBytes: expectedByteSize,
+          -                    onProgress: onProgress
+          -                )
+          -            } catch {
+          -                guard shouldFallbackToPartialDownload(after: error) else {
+          -                    throw error
+          -                }
+          -
+          -                let totalLength = try await resolvedExpectedByteSize(
+          -                    for: handle,
+          -                    expectedByteSize: expectedByteSize
+          -                )
+          -                recordDiagnostic(
+          -                    "整包流式下载失败，回退到分块续传 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(Self.defaultChunkSize))。"
+          -                )
+          -                return try await downloadObjectToTemporaryFileInChunks(
+          -                    handle: handle,
+          -                    totalLength: totalLength,
+          -                    suggestedFileName: suggestedFileName,
+          -                    initialChunkSize: Self.defaultChunkSize,
+          -                    onProgress: onProgress
+          -                )
+          -            }
+          -
+          -        case .partialObject(let initialChunkSize):
+          -            let totalLength = try await resolvedExpectedByteSize(
+          -                for: handle,
+          -                expectedByteSize: expectedByteSize
+          -            )
+          -            recordDiagnostic(
+          -                "开始分块流式下载对象 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(initialChunkSize))。"
+          -            )
+          -            return try await downloadObjectToTemporaryFileInChunks(
+          -                handle: handle,
+          -                totalLength: totalLength,
+          -                suggestedFileName: suggestedFileName,
+          -                initialChunkSize: initialChunkSize,
+          -                onProgress: onProgress
+          -            )
+          -        }
+          -    }
+          -
+          -    func loadThumbnailData(handle: UInt32) async throws -> Data? {
+          -        try ensureOpen()
+          -
+          -        if thumbnailOperationSupport == .unsupported {
+          -            return nil
+          -        }
+          -
+          -        recordDiagnostic("开始读取缩略图 handle=\(handle)")
+          -
+          -        do {
+          -            let data = try await requestDataIn(
+          -                operation: .getThumb,
+          -                transactionID: consumeTransactionID(),
+          -                parameters: [handle]
+          -            )
+          -            thumbnailOperationSupport = .supported
+          -            return data.isEmpty ? nil : data
+          -        } catch let error as PTPIPError {
+          -            switch error {
+          -            case .unexpectedResponse(code: PTPResponseCode.noThumbnailPresent.rawValue):
+          -                thumbnailOperationSupport = .supported
+          -                recordDiagnostic("对象 handle=\(handle) 没有可用缩略图。")
+          -                return nil
+          -            case .unexpectedResponse(code: PTPResponseCode.operationNotSupported.rawValue):
+          -                thumbnailOperationSupport = .unsupported
+          -                recordDiagnostic("相机未公开 GetThumb，将回退到原始文件读取。")
+          -                return nil
+          -            default:
+          -                throw error
+          -            }
+          -        }
+          -    }
+          -
+          -    func configureDownloadStrategy(using deviceInfo: PTPIPDeviceInfo) {
+          -        if deviceInfo.supportsOperation(.getPartialObject) {
+          -            downloadStrategy = .hybrid
+          -            recordDiagnostic(
+          -                "相机支持 GetPartialObject，启用混合下载策略：小文件整包，大文件分块，chunk 在 \(Self.chunkSizeLabel(Self.minimumChunkSize))-\(Self.chunkSizeLabel(Self.maximumChunkSize)) 之间自适应。"
+          -            )
+          -        } else {
+          -            downloadStrategy = .fullObjectOnly
+          -            recordDiagnostic("相机未声明 GetPartialObject，回退为整包下载。")
+          -        }
+          -    }
+          -
+          -    func normalizedExpectedByteSize(_ expectedByteSize: Int64?) -> UInt64? {
+          -        guard let expectedByteSize, expectedByteSize > 0 else {
+          -            return nil
+          -        }
+          -
+          -        return UInt64(expectedByteSize)
+          -    }
+          -
+          -    func downloadTransferMode(forExpectedByteSize expectedByteSize: Int64?) -> DownloadTransferMode {
+          -        switch downloadStrategy {
+          -        case .fullObjectOnly:
+          -            return .fullObject
+          -        case .hybrid:
+          -            guard
+          -                let resolvedSize = normalizedExpectedByteSize(expectedByteSize),
+          -                resolvedSize > UInt64(Self.fullObjectDownloadThreshold)
+          -            else {
+          -                return .fullObject
+          -            }
+          -            return .partialObject(initialChunkSize: Self.defaultChunkSize)
+          -        }
+          -    }
+          -
+          -    func resolvedExpectedByteSize(for handle: UInt32, expectedByteSize: Int64?) async throws -> UInt64 {
+          -        if let resolvedSize = normalizedExpectedByteSize(expectedByteSize) {
+          -            return resolvedSize
+          -        }
+          -
+          -        let objectInfo = try await fetchObjectInfo(handle: handle)
+          -        return UInt64(objectInfo.compressedSize)
+          -    }
+          -
+          -    func shouldFallbackToPartialDownload(after error: Error) -> Bool {
+          -        guard downloadStrategy == .hybrid else {
+          -            return false
+          -        }
+          -
+          -        return shouldRetryChunkTransfer(after: error)
+          -    }
+          -
+          -    func downloadAssetDataInChunks(
+          -        handle: UInt32,
+          -        totalLength: UInt64,
+          -        initialChunkSize: Int
+          -    ) async throws -> Data {
+          -        var collected = Data(capacity: Int(totalLength))
+          -        try await downloadObjectInChunks(
+          -            handle: handle,
+          -            totalLength: totalLength,
+          -            initialChunkSize: initialChunkSize
+          -        ) { chunk in
+          -            collected.append(chunk)
+          -        }
+          -        return collected
+          -    }
+          -
+          -    func downloadObjectInChunks(
+          -        handle: UInt32,
+          -        totalLength: UInt64,
+          -        initialChunkSize: Int,
+          -        onChunk: (Data) throws -> Void,
+          -        onProgress: (@Sendable (DownloadTransferProgress) async -> Void)? = nil
+          -    ) async throws {
+          -        if totalLength == 0 {
+          -            return
+          -        }
+          -
+          -        guard totalLength <= UInt64(UInt32.max) else {
+          -            throw CameraAppError.unsupportedOperation("当前版本暂不支持大于 4 GiB 的可恢复下载。")
+          -        }
+          -
+          -        try await withExclusiveCommandChannelAccess {
+          -            var chunkController = AdaptiveChunkController(
+          -                initialChunkSize: initialChunkSize,
+          -                minimumChunkSize: Self.minimumChunkSize,
+          -                maximumChunkSize: Self.maximumChunkSize
+          -            )
+          -            var offset: UInt64 = 0
+          -            var retryCount = 0
+          -            var resumedCount = 0
+          -
+          -            while offset < totalLength {
+          -                try Task.checkCancellation()
+          -                let remaining = totalLength - offset
+          -                let requestLength = UInt64(chunkController.requestLength(remaining: remaining))
+          -
+          -                do {
+          -                    let payload = try await requestDataInDirect(
+          -                        operation: .getPartialObject,
+          -                        transactionID: consumeTransactionID(),
+          -                        parameters: [handle, UInt32(offset), UInt32(requestLength)]
+          -                    )
+          -                    guard !payload.isEmpty else {
+          -                        throw PTPIPError.malformedPayload("GetPartialObject 返回了空数据。")
+          -                    }
+          -
+          -                    try Task.checkCancellation()
+          -                    try onChunk(payload)
+          -                    offset += UInt64(payload.count)
+          -                    retryCount = 0
+          -                    if let updatedChunkSize = chunkController.registerSuccess(
+          -                        receivedBytes: payload.count,
+          -                        requestedBytes: Int(requestLength)
+          -                    ) {
+          -                        recordDiagnostic("链路稳定，分块大小上调到 \(Self.chunkSizeLabel(updatedChunkSize))。")
+          -                    }
+          -
+          -                    if let onProgress {
+          -                        await onProgress(
+          -                            DownloadTransferProgress(
+          -                                bytesTransferred: Int64(offset),
+          -                                totalBytes: Int64(totalLength),
+          -                                resumedCount: resumedCount,
+          -                                currentOffset: Int64(offset),
+          -                                chunkSize: Int64(requestLength)
+          -                            )
+          -                        )
+          -                    }
+          -                } catch {
+          -                    guard shouldRetryChunkTransfer(after: error), retryCount < Self.maxChunkRetryCount else {
+          -                        throw error
+          -                    }
+          -
+          -                    retryCount += 1
+          -                    resumedCount += 1
+          -                    if let updatedChunkSize = chunkController.registerRetryableFailure() {
+          -                        recordDiagnostic("检测到传输抖动，分块大小下调到 \(Self.chunkSizeLabel(updatedChunkSize))。")
+          -                    }
+          -
+          -                    if let onProgress {
+          -                        await onProgress(
+          -                            DownloadTransferProgress(
+          -                                bytesTransferred: Int64(offset),
+          -                                totalBytes: Int64(totalLength),
+          -                                resumedCount: resumedCount,
+          -                                currentOffset: Int64(offset),
+          -                                chunkSize: Int64(requestLength)
+          -                            )
+          -                        )
+          -                    }
+          -
+          -                    try Task.checkCancellation()
+          -                    try await prepareChunkRetry(
+          -                        after: error,
+          -                        offset: offset,
+          -                        totalLength: totalLength,
+          -                        attempt: retryCount
+          -                    )
+          -                }
+          -            }
+          -        }
+          -    }
+          -
+          -    func downloadObjectToTemporaryFileInChunks(
+          -        handle: UInt32,
+          -        totalLength: UInt64,
+          -        suggestedFileName: String,
+          -        initialChunkSize: Int,
+          -        onProgress: (@Sendable (DownloadTransferProgress) async -> Void)?
+          -    ) async throws -> URL {
+          -        let temporaryURL = Self.makeTemporaryDownloadURL(suggestedFileName: suggestedFileName)
+          -        guard let outputStream = OutputStream(url: temporaryURL, append: false) else {
+          -            throw CameraAppError.fileSystemFailure("无法创建临时下载文件。")
+          -        }
+          -
+          -        outputStream.open()
+          -        defer { outputStream.close() }
+          -
+          -        do {
+          -            try await downloadObjectInChunks(
+          -                handle: handle,
+          -                totalLength: totalLength,
+          -                initialChunkSize: initialChunkSize
+          -            ) { chunk in
+          -                try Self.write(chunk, to: outputStream)
+          -            } onProgress: { progress in
+          -                if let onProgress {
+          -                    await onProgress(progress)
+          -                }
+          -            }
+          -            return temporaryURL
+          -        } catch {
+          -            try? FileManager.default.removeItem(at: temporaryURL)
+          -            throw error
+          -        }
+          -    }
+          -
+          -    func shouldRetryChunkTransfer(after error: Error) -> Bool {
+          -        guard let ptpError = error as? PTPIPError else {
+          -            return false
+          -        }
+          -
+          -        switch ptpError {
+          -        case .timeout, .connectionClosed:
+          -            return true
+          -        case .unexpectedResponse(let code):
+          -            return code == PTPResponseCode.deviceBusy.rawValue ||
+          -                code == PTPResponseCode.incompleteTransfer.rawValue ||
+          -                code == PTPResponseCode.transactionCancelled.rawValue
+          -        default:
+          -            return false
+          -        }
+          -    }
+          -
+          -    func prepareChunkRetry(
+          -        after error: Error,
+          -        offset: UInt64,
+          -        totalLength: UInt64,
+          -        attempt: Int
+          -    ) async throws {
+          -        recordDiagnostic(
+          -            "分块传输在 \(offset)/\(totalLength) 处中断，准备第 \(attempt) 次恢复：\(error.localizedDescription)"
+          -        )
+          -
+          -        if case PTPIPError.unexpectedResponse(code: PTPResponseCode.deviceBusy.rawValue) = error {
+          -            try await Task.sleep(nanoseconds: UInt64(attempt) * 50_000_000)
+          -            return
+          -        }
+          -
+          -        _ = try await openSessionSequence(reason: "断流恢复")
+          -    }
+          -
+          -    static func makeTemporaryDownloadURL(suggestedFileName: String) -> URL {
+          -        let ext = URL(fileURLWithPath: suggestedFileName).pathExtension
+          -        let fileName = ext.isEmpty ? UUID().uuidString : UUID().uuidString + "." + ext
+          -        return FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+          -    }
+          -
+          -    static func chunkSizeLabel(_ chunkSize: Int) -> String {
+          -        "\(max(chunkSize / 1_048_576, 1))MB"
+          -    }
+          -
+          -    static func write(_ data: Data, to outputStream: OutputStream) throws {
+          -        if data.isEmpty {
+          -            return
+          -        }
+          -
+          -        try data.withUnsafeBytes { rawBuffer in
+          -            guard let baseAddress = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
+          -                return
+          -            }
+          -
+          -            var offset = 0
+          -            while offset < data.count {
+          -                let written = outputStream.write(baseAddress.advanced(by: offset), maxLength: data.count - offset)
+          -                if written < 0 {
+          -                    throw CameraAppError.fileSystemFailure(
+          -                        outputStream.streamError?.localizedDescription ?? "写入临时下载文件失败。"
+          -                    )
+          -                }
+          -                if written == 0 {
+          -                    throw CameraAppError.fileSystemFailure("写入临时下载文件时没有写入任何数据。")
+          -                }
+          -                offset += written
+          -            }
+          -        }
+          -    }
+          -}
+          +import Foundation
+          +
+          +extension PTPIPSession {
+          +    func downloadAssetPayload(handle: UInt32, expectedByteSize: Int64?) async throws -> Data {
+          +        try ensureOpen()
+          +        switch downloadTransferMode(forExpectedByteSize: expectedByteSize) {
+          +        case .fullObject:
+          +            recordDiagnostic("开始整包下载对象 handle=\(handle)")
+          +            do {
+          +                return try await requestDataIn(
+          +                    operation: .getObject,
+          +                    transactionID: consumeTransactionID(),
+          +                    parameters: [handle]
+          +                )
+          +            } catch {
+          +                guard shouldFallbackToPartialDownload(after: error) else {
+          +                    throw error
+          +                }
+          +
+          +                let totalLength = try await resolvedExpectedByteSize(
+          +                    for: handle,
+          +                    expectedByteSize: expectedByteSize
+          +                )
+          +                recordDiagnostic(
+          +                    "整包下载失败，回退到分块续传 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(transferTuning.initialChunkSize))。"
+          +                )
+          +                return try await downloadAssetDataInChunks(
+          +                    handle: handle,
+          +                    totalLength: totalLength,
+          +                    initialChunkSize: transferTuning.initialChunkSize
+          +                )
+          +            }
+          +
+          +        case .partialObject(let initialChunkSize):
+          +            let totalLength = try await resolvedExpectedByteSize(
+          +                for: handle,
+          +                expectedByteSize: expectedByteSize
+          +            )
+          +            recordDiagnostic(
+          +                "开始分块下载对象 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(initialChunkSize))。"
+          +            )
+          +            return try await downloadAssetDataInChunks(
+          +                handle: handle,
+          +                totalLength: totalLength,
+          +                initialChunkSize: initialChunkSize
+          +            )
+          +        }
+          +    }
+          +
+          +    func downloadAssetToTemporaryFilePayload(
+          +        handle: UInt32,
+          +        suggestedFileName: String,
+          +        expectedByteSize: Int64?,
+          +        onProgress: (@Sendable (DownloadTransferProgress) async -> Void)?
+          +    ) async throws -> URL {
+          +        try ensureOpen()
+          +        switch downloadTransferMode(forExpectedByteSize: expectedByteSize) {
+          +        case .fullObject:
+          +            recordDiagnostic("开始流式整包下载对象 handle=\(handle)")
+          +            do {
+          +                return try await requestDataInToTemporaryFile(
+          +                    operation: .getObject,
+          +                    transactionID: consumeTransactionID(),
+          +                    parameters: [handle],
+          +                    suggestedFileName: suggestedFileName,
+          +                    expectedTotalBytes: expectedByteSize,
+          +                    onProgress: onProgress
+          +                )
+          +            } catch {
+          +                guard shouldFallbackToPartialDownload(after: error) else {
+          +                    throw error
+          +                }
+          +
+          +                let totalLength = try await resolvedExpectedByteSize(
+          +                    for: handle,
+          +                    expectedByteSize: expectedByteSize
+          +                )
+          +                recordDiagnostic(
+          +                    "整包流式下载失败，回退到分块续传 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(transferTuning.initialChunkSize))。"
+          +                )
+          +                return try await downloadObjectToTemporaryFileInChunks(
+          +                    handle: handle,
+          +                    totalLength: totalLength,
+          +                    suggestedFileName: suggestedFileName,
+          +                    initialChunkSize: transferTuning.initialChunkSize,
+          +                    onProgress: onProgress
+          +                )
+          +            }
+          +
+          +        case .partialObject(let initialChunkSize):
+          +            let totalLength = try await resolvedExpectedByteSize(
+          +                for: handle,
+          +                expectedByteSize: expectedByteSize
+          +            )
+          +            recordDiagnostic(
+          +                "开始分块流式下载对象 handle=\(handle)，初始 chunk=\(Self.chunkSizeLabel(initialChunkSize))。"
+          +            )
+          +            return try await downloadObjectToTemporaryFileInChunks(
+          +                handle: handle,
+          +                totalLength: totalLength,
+          +                suggestedFileName: suggestedFileName,
+          +                initialChunkSize: initialChunkSize,
+          +                onProgress: onProgress
+          +            )
+          +        }
+          +    }
+          +
+          +    func loadThumbnailData(handle: UInt32) async throws -> Data? {
+          +        try ensureOpen()
+          +
+          +        if thumbnailOperationSupport == .unsupported {
+          +            return nil
+          +        }
+          +
+          +        recordDiagnostic("开始读取缩略图 handle=\(handle)")
+          +
+          +        do {
+          +            let data = try await requestDataIn(
+          +                operation: .getThumb,
+          +                transactionID: consumeTransactionID(),
+          +                parameters: [handle]
+          +            )
+          +            thumbnailOperationSupport = .supported
+          +            return data.isEmpty ? nil : data
+          +        } catch let error as PTPIPError {
+          +            switch error {
+          +            case .unexpectedResponse(code: PTPResponseCode.noThumbnailPresent.rawValue):
+          +                thumbnailOperationSupport = .supported
+          +                recordDiagnostic("对象 handle=\(handle) 没有可用缩略图。")
+          +                return nil
+          +            case .unexpectedResponse(code: PTPResponseCode.operationNotSupported.rawValue):
+          +                thumbnailOperationSupport = .unsupported
+          +                recordDiagnostic("相机未公开 GetThumb，将回退到原始文件读取。")
+          +                return nil
+          +            default:
+          +                throw error
+          +            }
+          +        }
+          +    }
+          +
+          +    func configureDownloadStrategy(using deviceInfo: PTPIPDeviceInfo) {
+          +        if deviceInfo.supportsOperation(.getPartialObject) {
+          +            downloadStrategy = .hybrid
+          +            recordDiagnostic(
+          +                "相机支持 GetPartialObject，启用混合下载策略：小文件整包，大文件分块，chunk 在 \(Self.chunkSizeLabel(transferTuning.minimumChunkSize))-\(Self.chunkSizeLabel(transferTuning.maximumChunkSize)) 之间自适应。"
+          +            )
+          +        } else {
+          +            downloadStrategy = .fullObjectOnly
+          +            recordDiagnostic("相机未声明 GetPartialObject，回退为整包下载。")
+          +        }
+          +    }
+          +
+          +    func normalizedExpectedByteSize(_ expectedByteSize: Int64?) -> UInt64? {
+          +        guard let expectedByteSize, expectedByteSize > 0 else {
+          +            return nil
+          +        }
+          +
+          +        return UInt64(expectedByteSize)
+          +    }
+          +
+          +    func downloadTransferMode(forExpectedByteSize expectedByteSize: Int64?) -> DownloadTransferMode {
+          +        switch downloadStrategy {
+          +        case .fullObjectOnly:
+          +            return .fullObject
+          +        case .hybrid:
+          +            guard
+          +                let resolvedSize = normalizedExpectedByteSize(expectedByteSize),
+          +                resolvedSize > UInt64(transferTuning.fullObjectDownloadThreshold)
+          +            else {
+          +                return .fullObject
+          +            }
+          +            return .partialObject(initialChunkSize: transferTuning.initialChunkSize)
+          +        }
+          +    }
+          +
+          +    func resolvedExpectedByteSize(for handle: UInt32, expectedByteSize: Int64?) async throws -> UInt64 {
+          +        if let resolvedSize = normalizedExpectedByteSize(expectedByteSize) {
+          +            return resolvedSize
+          +        }
+          +
+          +        let objectInfo = try await fetchObjectInfo(handle: handle)
+          +        return UInt64(objectInfo.compressedSize)
+          +    }
+          +
+          +    func shouldFallbackToPartialDownload(after error: Error) -> Bool {
+          +        guard downloadStrategy == .hybrid else {
+          +            return false
+          +        }
+          +
+          +        return shouldRetryChunkTransfer(after: error)
+          +    }
+          +
+          +    func downloadAssetDataInChunks(
+          +        handle: UInt32,
+          +        totalLength: UInt64,
+          +        initialChunkSize: Int
+          +    ) async throws -> Data {
+          +        var collected = Data(capacity: Int(totalLength))
+          +        try await downloadObjectInChunks(
+          +            handle: handle,
+          +            totalLength: totalLength,
+          +            initialChunkSize: initialChunkSize
+          +        ) { chunk in
+          +            collected.append(chunk)
+          +        }
+          +        return collected
+          +    }
+          +
+          +    func downloadObjectInChunks(
+          +        handle: UInt32,
+          +        totalLength: UInt64,
+          +        initialChunkSize: Int,
+          +        onChunk: (Data) throws -> Void,
+          +        onProgress: (@Sendable (DownloadTransferProgress) async -> Void)? = nil
+          +    ) async throws {
+          +        if totalLength == 0 {
+          +            return
+          +        }
+          +
+          +        guard totalLength <= UInt64(UInt32.max) else {
+          +            throw CameraAppError.unsupportedOperation("当前版本暂不支持大于 4 GiB 的可恢复下载。")
+          +        }
+          +
+          +        try await withExclusiveCommandChannelAccess {
+          +            var chunkController = AdaptiveChunkController(
+          +                initialChunkSize: initialChunkSize,
+          +                minimumChunkSize: transferTuning.minimumChunkSize,
+          +                maximumChunkSize: transferTuning.maximumChunkSize
+          +            )
+          +            var offset: UInt64 = 0
+          +            var retryCount = 0
+          +            var resumedCount = 0
+          +
+          +            while offset < totalLength {
+          +                try Task.checkCancellation()
+          +                let remaining = totalLength - offset
+          +                let requestLength = UInt64(chunkController.requestLength(remaining: remaining))
+          +
+          +                do {
+          +                    let payload = try await requestDataInDirect(
+          +                        operation: .getPartialObject,
+          +                        transactionID: consumeTransactionID(),
+          +                        parameters: [handle, UInt32(offset), UInt32(requestLength)]
+          +                    )
+          +                    guard !payload.isEmpty else {
+          +                        throw PTPIPError.malformedPayload("GetPartialObject 返回了空数据。")
+          +                    }
+          +
+          +                    try Task.checkCancellation()
+          +                    try onChunk(payload)
+          +                    offset += UInt64(payload.count)
+          +                    retryCount = 0
+          +                    if let updatedChunkSize = chunkController.registerSuccess(
+          +                        receivedBytes: payload.count,
+          +                        requestedBytes: Int(requestLength)
+          +                    ) {
+          +                        recordDiagnostic("链路稳定，分块大小上调到 \(Self.chunkSizeLabel(updatedChunkSize))。")
+          +                    }
+          +
+          +                    if let onProgress {
+          +                        await onProgress(
+          +                            DownloadTransferProgress(
+          +                                bytesTransferred: Int64(offset),
+          +                                totalBytes: Int64(totalLength),
+          +                                resumedCount: resumedCount,
+          +                                currentOffset: Int64(offset),
+          +                                chunkSize: Int64(requestLength)
+          +                            )
+          +                        )
+          +                    }
+          +                } catch {
+          +                    guard shouldRetryChunkTransfer(after: error), retryCount < Self.maxChunkRetryCount else {
+          +                        throw error
+          +                    }
+          +
+          +                    retryCount += 1
+          +                    resumedCount += 1
+          +                    if let updatedChunkSize = chunkController.registerRetryableFailure() {
+          +                        recordDiagnostic("检测到传输抖动，分块大小下调到 \(Self.chunkSizeLabel(updatedChunkSize))。")
+          +                    }
+          +
+          +                    if let onProgress {
+          +                        await onProgress(
+          +                            DownloadTransferProgress(
+          +                                bytesTransferred: Int64(offset),
+          +                                totalBytes: Int64(totalLength),
+          +                                resumedCount: resumedCount,
+          +                                currentOffset: Int64(offset),
+          +                                chunkSize: Int64(requestLength)
+          +                            )
+          +                        )
+          +                    }
+          +
+          +                    try Task.checkCancellation()
+          +                    try await prepareChunkRetry(
+          +                        after: error,
+          +                        offset: offset,
+          +                        totalLength: totalLength,
+          +                        attempt: retryCount
+          +                    )
+          +                }
+          +            }
+          +        }
+          +    }
+          +
+          +    func downloadObjectToTemporaryFileInChunks(
+          +        handle: UInt32,
+          +        totalLength: UInt64,
+          +        suggestedFileName: String,
+          +        initialChunkSize: Int,
+          +        onProgress: (@Sendable (DownloadTransferProgress) async -> Void)?
+          +    ) async throws -> URL {
+          +        let temporaryURL = Self.makeTemporaryDownloadURL(suggestedFileName: suggestedFileName)
+          +        guard let outputStream = OutputStream(url: temporaryURL, append: false) else {
+          +            throw CameraAppError.fileSystemFailure("无法创建临时下载文件。")
+          +        }
+          +
+          +        outputStream.open()
+          +        defer { outputStream.close() }
+          +
+          +        do {
+          +            try await downloadObjectInChunks(
+          +                handle: handle,
+          +                totalLength: totalLength,
+          +                initialChunkSize: initialChunkSize
+          +            ) { chunk in
+          +                try Self.write(chunk, to: outputStream)
+          +            } onProgress: { progress in
+          +                if let onProgress {
+          +                    await onProgress(progress)
+          +                }
+          +            }
+          +            return temporaryURL
+          +        } catch {
+          +            try? FileManager.default.removeItem(at: temporaryURL)
+          +            throw error
+          +        }
+          +    }
+          +
+          +    func shouldRetryChunkTransfer(after error: Error) -> Bool {
+          +        guard let ptpError = error as? PTPIPError else {
+          +            return false
+          +        }
+          +
+          +        switch ptpError {
+          +        case .timeout, .connectionClosed:
+          +            return true
+          +        case .unexpectedResponse(let code):
+          +            return code == PTPResponseCode.deviceBusy.rawValue ||
+          +                code == PTPResponseCode.incompleteTransfer.rawValue ||
+          +                code == PTPResponseCode.transactionCancelled.rawValue
+          +        default:
+          +            return false
+          +        }
+          +    }
+          +
+          +    func prepareChunkRetry(
+          +        after error: Error,
+          +        offset: UInt64,
+          +        totalLength: UInt64,
+          +        attempt: Int
+          +    ) async throws {
+          +        recordDiagnostic(
+          +            "分块传输在 \(offset)/\(totalLength) 处中断，准备第 \(attempt) 次恢复：\(error.localizedDescription)"
+          +        )
+          +
+          +        if case PTPIPError.unexpectedResponse(code: PTPResponseCode.deviceBusy.rawValue) = error {
+          +            try await Task.sleep(nanoseconds: UInt64(attempt) * 50_000_000)
+          +            return
+          +        }
+          +
+          +        _ = try await openSessionSequence(reason: "断流恢复")
+          +    }
+          +
+          +    static func makeTemporaryDownloadURL(suggestedFileName: String) -> URL {
+          +        let ext = URL(fileURLWithPath: suggestedFileName).pathExtension
+          +        let fileName = ext.isEmpty ? UUID().uuidString : UUID().uuidString + "." + ext
+          +        return FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+          +    }
+          +
+          +    static func chunkSizeLabel(_ chunkSize: Int) -> String {
+          +        "\(max(chunkSize / 1_048_576, 1))MB"
+          +    }
+          +
+          +    static func write(_ data: Data, to outputStream: OutputStream) throws {
+          +        if data.isEmpty {
+          +            return
+          +        }
+          +
+          +        try data.withUnsafeBytes { rawBuffer in
+          +            guard let baseAddress = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
+          +                return
+          +            }
+          +
+          +            var offset = 0
+          +            while offset < data.count {
+          +                let written = outputStream.write(baseAddress.advanced(by: offset), maxLength: data.count - offset)
+          +                if written < 0 {
+          +                    throw CameraAppError.fileSystemFailure(
+          +                        outputStream.streamError?.localizedDescription ?? "写入临时下载文件失败。"
+          +                    )
+          +                }
+          +                if written == 0 {
+          +                    throw CameraAppError.fileSystemFailure("写入临时下载文件时没有写入任何数据。")
+          +                }
+          +                offset += written
+          +            }
+          +        }
+          +    }
+          +}
           diff --git a/Services/PTPIPSession.swift b/Services/PTPIPSession.swift
-          index 86f75dda905fbdfbb242bdd0a9b5083e04c3af47..023e7ba4341b486e9e5166e544d0a1db13bde05e 100644
+          index 86f75dda905fbdfbb242bdd0a9b5083e04c3af47..b43044845d38b56f66fd6a10482fbf0cf072df7d 100644
           --- a/Services/PTPIPSession.swift
           +++ b/Services/PTPIPSession.swift
-          @@ -1,219 +1,224 @@
+          @@ -1,219 +1,261 @@
           -import Foundation
           -
           -actor PTPIPSession {
@@ -7802,11 +9115,48 @@ jobs:
           -}
           +import Foundation
           +
+          +/// 传输分块策略：不同连接方式的链路质量差别很大，STA（同一路由器）可以比 AP 直连用更大的块。
+          +struct TransferTuning: Sendable, Equatable {
+          +    var initialChunkSize: Int
+          +    var minimumChunkSize: Int
+          +    var maximumChunkSize: Int
+          +    var fullObjectDownloadThreshold: Int
+          +
+          +    /// AP 直连（相机自身热点，链路窄、抖动大）
+          +    static let accessPoint = TransferTuning(
+          +        initialChunkSize: 4_194_304,
+          +        minimumChunkSize: 1_048_576,
+          +        maximumChunkSize: 8_388_608,
+          +        fullObjectDownloadThreshold: 16_777_216
+          +    )
+          +
+          +    /// STA / 家用路由器：带宽通常高一档，起步就用更大的块，上限也放宽，出错时自适应回退。
+          +    static let highThroughput = TransferTuning(
+          +        initialChunkSize: 8_388_608,
+          +        minimumChunkSize: 2_097_152,
+          +        maximumChunkSize: 16_777_216,
+          +        fullObjectDownloadThreshold: 33_554_432
+          +    )
+          +
+          +    static func recommended(for mode: CameraTransportMode) -> TransferTuning {
+          +        switch mode {
+          +        case .staMode: return .highThroughput
+          +        case .experimentalNikon, .usbMode: return .accessPoint
+          +        }
+          +    }
+          +}
+          +
           +actor PTPIPSession {
-          +    static let defaultChunkSize = 4_194_304
-          +    static let minimumChunkSize = 1_048_576
-          +    static let maximumChunkSize = 8_388_608
-          +    static let fullObjectDownloadThreshold = 16_777_216
+          +    static let defaultChunkSize = TransferTuning.accessPoint.initialChunkSize
+          +    static let minimumChunkSize = TransferTuning.accessPoint.minimumChunkSize
+          +    static let maximumChunkSize = TransferTuning.accessPoint.maximumChunkSize
+          +    static let fullObjectDownloadThreshold = TransferTuning.accessPoint.fullObjectDownloadThreshold
+          +    /// 当前会话使用的分块策略，由传输层按连接方式注入。
+          +    var transferTuning: TransferTuning = .accessPoint
+          +
+          +    func applyTransferTuning(_ tuning: TransferTuning) {
+          +        transferTuning = tuning
+          +    }
           +    static let maxChunkRetryCount = 5
           +    static let connectionRetryCount = 5
           +    static let connectionRetryDelayNanoseconds: UInt64 = 300_000_000
@@ -8022,6 +9372,351 @@ jobs:
           +            currentOffset: transferred,
           +            chunkSize: Int64(max(chunkSize, 0))
           +        )
+          +    }
+          +}
+          diff --git a/Services/PTPIPTCPConnection.swift b/Services/PTPIPTCPConnection.swift
+          index b0ef88d1e3899d3c1809023a033f342b35373a79..d914d0c1161e6700991f1e4945a3c7cb7913589c 100644
+          --- a/Services/PTPIPTCPConnection.swift
+          +++ b/Services/PTPIPTCPConnection.swift
+          @@ -1,167 +1,173 @@
+          -import Foundation
+          -import Network
+          -
+          -actor PTPIPTCPConnection {
+          -    private let host: String
+          -    private let port: UInt16
+          -    private var connection: NWConnection?
+          -    private var receiveBuffer = Data()
+          -
+          -    init(host: String, port: UInt16) {
+          -        self.host = host
+          -        self.port = port
+          -    }
+          -
+          -    func open(timeoutSeconds: Double = 10) async throws {
+          -        close()
+          -
+          -        let tcpOptions = NWProtocolTCP.Options()
+          -        tcpOptions.noDelay = true
+          -        tcpOptions.enableKeepalive = true
+          -
+          -        let parameters = NWParameters(tls: nil, tcp: tcpOptions)
+          -        let connection = NWConnection(
+          -            host: NWEndpoint.Host(host),
+          -            port: NWEndpoint.Port(rawValue: port)!,
+          -            using: parameters
+          -        )
+          -
+          -        self.connection = connection
+          -        self.receiveBuffer = Data()
+          -
+          -        try await withTimeout(seconds: timeoutSeconds, detail: "建立 TCP 连接到 \(host):\(port)") {
+          -            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          -                let state = ConnectionOpenState()
+          -
+          -                connection.stateUpdateHandler = { update in
+          -                    switch update {
+          -                    case .ready:
+          -                        state.resumeSuccess(continuation: continuation)
+          -                    case .failed(let error):
+          -                        state.resumeFailure(
+          -                            continuation: continuation,
+          -                            error: PTPIPError.malformedPayload("TCP 连接失败：\(error.localizedDescription)")
+          -                        )
+          -                    case .cancelled:
+          -                        state.resumeFailure(continuation: continuation, error: PTPIPError.connectionClosed)
+          -                    default:
+          -                        break
+          -                    }
+          -                }
+          -
+          -                connection.start(queue: .global(qos: .userInitiated))
+          -            }
+          -        }
+          -    }
+          -
+          -    func close() {
+          -        connection?.cancel()
+          -        connection = nil
+          -        receiveBuffer = Data()
+          -    }
+          -
+          -    func send(_ packet: Data) async throws {
+          -        guard let connection else { throw PTPIPError.connectionClosed }
+          -
+          -        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          -            connection.send(content: packet, completion: .contentProcessed { error in
+          -                if let error {
+          -                    continuation.resume(throwing: error)
+          -                } else {
+          -                    continuation.resume(returning: ())
+          -                }
+          -            })
+          -        }
+          -    }
+          -
+          -    func receivePacket(timeoutSeconds: Double = 10) async throws -> PTPIPRawPacket {
+          -        let header = try await withTimeout(seconds: timeoutSeconds, detail: "等待 PTP/IP 包头") { [self] in
+          -            try await self.receiveExact(length: 8)
+          -        }
+          -
+          -        var headerReader = PTPDataReader(data: header)
+          -        let packetLength = try Int(headerReader.readUInt32())
+          -        guard packetLength >= 8 else { throw PTPIPError.invalidPacketLength }
+          -        let packetType = try PTPIPBinary.decodePacketType(try headerReader.readUInt32())
+          -        let payload = try await withTimeout(seconds: timeoutSeconds, detail: "等待 \(packetType) 的负载") { [self] in
+          -            try await self.receiveExact(length: packetLength - 8)
+          -        }
+          -
+          -        return PTPIPRawPacket(type: packetType, payload: payload)
+          -    }
+          -
+          -    private func receiveExact(length: Int) async throws -> Data {
+          -        if length == 0 { return Data() }
+          -
+          -        while receiveBuffer.count < length {
+          -            let chunk = try await receiveChunk(maximumLength: max(4_096, length - receiveBuffer.count))
+          -            receiveBuffer.append(chunk)
+          -        }
+          -
+          -        let result = Data(receiveBuffer.prefix(length))
+          -        receiveBuffer.removeFirst(length)
+          -        return result
+          -    }
+          -
+          -    private func receiveChunk(maximumLength: Int) async throws -> Data {
+          -        guard let connection else { throw PTPIPError.connectionClosed }
+          -
+          -        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+          -            connection.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, isComplete, error in
+          -                if let error {
+          -                    continuation.resume(throwing: error)
+          -                } else if let data, !data.isEmpty {
+          -                    continuation.resume(returning: data)
+          -                } else if isComplete {
+          -                    continuation.resume(throwing: PTPIPError.connectionClosed)
+          -                } else {
+          -                    continuation.resume(throwing: PTPIPError.connectionClosed)
+          -                }
+          -            }
+          -        }
+          -    }
+          -}
+          -
+          -private final class ConnectionOpenState: @unchecked Sendable {
+          -    private let lock = NSLock()
+          -    private var didResume = false
+          -
+          -    func resumeSuccess(continuation: CheckedContinuation<Void, Error>) {
+          -        lock.lock()
+          -        defer { lock.unlock() }
+          -
+          -        guard !didResume else { return }
+          -        didResume = true
+          -        continuation.resume(returning: ())
+          -    }
+          -
+          -    func resumeFailure(
+          -        continuation: CheckedContinuation<Void, Error>,
+          -        error: some Error
+          -    ) {
+          -        lock.lock()
+          -        defer { lock.unlock() }
+          -
+          -        guard !didResume else { return }
+          -        didResume = true
+          -        continuation.resume(throwing: error)
+          -    }
+          -}
+          -
+          -func withTimeout<T: Sendable>(
+          -    seconds: Double,
+          -    detail: String,
+          -    operation: @escaping @Sendable () async throws -> T
+          -) async throws -> T {
+          -    try await withThrowingTaskGroup(of: T.self) { group in
+          -        group.addTask(operation: operation)
+          -        group.addTask {
+          -            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+          -            throw PTPIPError.timeout(detail)
+          -        }
+          -
+          -        let result = try await group.next()!
+          -        group.cancelAll()
+          -        return result
+          -    }
+          -}
+          +import Foundation
+          +import Network
+          +
+          +actor PTPIPTCPConnection {
+          +    private let host: String
+          +    private let port: UInt16
+          +    private var connection: NWConnection?
+          +    private var receiveBuffer = Data()
+          +
+          +    init(host: String, port: UInt16) {
+          +        self.host = host
+          +        self.port = port
+          +    }
+          +
+          +    func open(timeoutSeconds: Double = 10) async throws {
+          +        close()
+          +
+          +        let tcpOptions = NWProtocolTCP.Options()
+          +        tcpOptions.noDelay = true
+          +        tcpOptions.enableKeepalive = true
+          +        tcpOptions.keepaliveIdle = 5
+          +        // 大块传输（STA 模式下一个块能到 8–16 MB）时，默认接收窗口会成为吞吐瓶颈，
+          +        // 这里显式放大到 4 MB，并给连接建立/重传留出更宽松的时限。
+          +        tcpOptions.receiveWindow = 4 * 1024 * 1024
+          +        tcpOptions.connectionTimeout = max(Int(timeoutSeconds), 10)
+          +        tcpOptions.persistTimeout = 5
+          +
+          +        let parameters = NWParameters(tls: nil, tcp: tcpOptions)
+          +        let connection = NWConnection(
+          +            host: NWEndpoint.Host(host),
+          +            port: NWEndpoint.Port(rawValue: port)!,
+          +            using: parameters
+          +        )
+          +
+          +        self.connection = connection
+          +        self.receiveBuffer = Data()
+          +
+          +        try await withTimeout(seconds: timeoutSeconds, detail: "建立 TCP 连接到 \(host):\(port)") {
+          +            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          +                let state = ConnectionOpenState()
+          +
+          +                connection.stateUpdateHandler = { update in
+          +                    switch update {
+          +                    case .ready:
+          +                        state.resumeSuccess(continuation: continuation)
+          +                    case .failed(let error):
+          +                        state.resumeFailure(
+          +                            continuation: continuation,
+          +                            error: PTPIPError.malformedPayload("TCP 连接失败：\(error.localizedDescription)")
+          +                        )
+          +                    case .cancelled:
+          +                        state.resumeFailure(continuation: continuation, error: PTPIPError.connectionClosed)
+          +                    default:
+          +                        break
+          +                    }
+          +                }
+          +
+          +                connection.start(queue: .global(qos: .userInitiated))
+          +            }
+          +        }
+          +    }
+          +
+          +    func close() {
+          +        connection?.cancel()
+          +        connection = nil
+          +        receiveBuffer = Data()
+          +    }
+          +
+          +    func send(_ packet: Data) async throws {
+          +        guard let connection else { throw PTPIPError.connectionClosed }
+          +
+          +        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          +            connection.send(content: packet, completion: .contentProcessed { error in
+          +                if let error {
+          +                    continuation.resume(throwing: error)
+          +                } else {
+          +                    continuation.resume(returning: ())
+          +                }
+          +            })
+          +        }
+          +    }
+          +
+          +    func receivePacket(timeoutSeconds: Double = 10) async throws -> PTPIPRawPacket {
+          +        let header = try await withTimeout(seconds: timeoutSeconds, detail: "等待 PTP/IP 包头") { [self] in
+          +            try await self.receiveExact(length: 8)
+          +        }
+          +
+          +        var headerReader = PTPDataReader(data: header)
+          +        let packetLength = try Int(headerReader.readUInt32())
+          +        guard packetLength >= 8 else { throw PTPIPError.invalidPacketLength }
+          +        let packetType = try PTPIPBinary.decodePacketType(try headerReader.readUInt32())
+          +        let payload = try await withTimeout(seconds: timeoutSeconds, detail: "等待 \(packetType) 的负载") { [self] in
+          +            try await self.receiveExact(length: packetLength - 8)
+          +        }
+          +
+          +        return PTPIPRawPacket(type: packetType, payload: payload)
+          +    }
+          +
+          +    private func receiveExact(length: Int) async throws -> Data {
+          +        if length == 0 { return Data() }
+          +
+          +        while receiveBuffer.count < length {
+          +            let chunk = try await receiveChunk(maximumLength: max(4_096, length - receiveBuffer.count))
+          +            receiveBuffer.append(chunk)
+          +        }
+          +
+          +        let result = Data(receiveBuffer.prefix(length))
+          +        receiveBuffer.removeFirst(length)
+          +        return result
+          +    }
+          +
+          +    private func receiveChunk(maximumLength: Int) async throws -> Data {
+          +        guard let connection else { throw PTPIPError.connectionClosed }
+          +
+          +        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+          +            connection.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, isComplete, error in
+          +                if let error {
+          +                    continuation.resume(throwing: error)
+          +                } else if let data, !data.isEmpty {
+          +                    continuation.resume(returning: data)
+          +                } else if isComplete {
+          +                    continuation.resume(throwing: PTPIPError.connectionClosed)
+          +                } else {
+          +                    continuation.resume(throwing: PTPIPError.connectionClosed)
+          +                }
+          +            }
+          +        }
+          +    }
+          +}
+          +
+          +private final class ConnectionOpenState: @unchecked Sendable {
+          +    private let lock = NSLock()
+          +    private var didResume = false
+          +
+          +    func resumeSuccess(continuation: CheckedContinuation<Void, Error>) {
+          +        lock.lock()
+          +        defer { lock.unlock() }
+          +
+          +        guard !didResume else { return }
+          +        didResume = true
+          +        continuation.resume(returning: ())
+          +    }
+          +
+          +    func resumeFailure(
+          +        continuation: CheckedContinuation<Void, Error>,
+          +        error: some Error
+          +    ) {
+          +        lock.lock()
+          +        defer { lock.unlock() }
+          +
+          +        guard !didResume else { return }
+          +        didResume = true
+          +        continuation.resume(throwing: error)
+          +    }
+          +}
+          +
+          +func withTimeout<T: Sendable>(
+          +    seconds: Double,
+          +    detail: String,
+          +    operation: @escaping @Sendable () async throws -> T
+          +) async throws -> T {
+          +    try await withThrowingTaskGroup(of: T.self) { group in
+          +        group.addTask(operation: operation)
+          +        group.addTask {
+          +            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+          +            throw PTPIPError.timeout(detail)
+          +        }
+          +
+          +        let result = try await group.next()!
+          +        group.cancelAll()
+          +        return result
           +    }
           +}
           diff --git a/project.yml b/project.yml
