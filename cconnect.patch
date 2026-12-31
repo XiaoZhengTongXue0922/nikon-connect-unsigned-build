@@ -8152,7 +8152,7 @@ index a75e984..5ffea9f 100644
 +    }
 +}
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..2f3f94c 100644
+index 8524ba9..78a6a5a 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
 @@ -1,513 +1,575 @@
@@ -8773,7 +8773,7 @@ index 8524ba9..2f3f94c 100644
 +
 +            try await openConnectionWithRetry(eventConnection, label: "事件通道")
 +            recordDiagnostic("事件通道已连接。")
-+            try await eventConnection.send(PTPIPBinary.encodeInitEventRequest(connectionNumber: connectionNumber))
++            try await eventConnection.send(PTPIPBinary.encodeInitEventRequest(connectionNumber: resolvedAck.connectionNumber))
 +
 +            let eventAck = try await eventConnection.receivePacket()
 +            switch eventAck.type {
