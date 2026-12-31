@@ -6598,7 +6598,7 @@ index a75e984..4194f78 100644
          operation: PTPOperationCode,
          transactionID: UInt32,
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..dcac990 100644
+index 8524ba9..7aa4f80 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
 @@ -1,9 +1,23 @@
@@ -6787,7 +6787,7 @@ index 8524ba9..dcac990 100644
              isOpen = true
              startBackgroundTasksIfNeeded()
              return deviceInfo
-@@ -120,11 +189,57 @@ extension PTPIPSession {
+@@ -120,11 +189,58 @@ extension PTPIPSession {
          }
      }
  
@@ -6796,9 +6796,10 @@ index 8524ba9..dcac990 100644
 +    /// 返回是否成功恢复；失败时上层收到的仍是原始错误，由用户/连接页决定是否重连。
 +    func reopenSessionAfterDrop() async -> Bool {
 +        guard !isRecoveringSession, isOpen else { return false }
-+        return await withExclusiveCommandChannelAccess {
++        let reopened = try? await withExclusiveCommandChannelAccess {
 +            await performReopenSessionLocked()
 +        }
++        return reopened ?? false
 +    }
 +
 +    /// 重发 OpenSession 的实际逻辑。调用方必须已经持有命令通道互斥锁
@@ -6846,7 +6847,7 @@ index 8524ba9..dcac990 100644
                  if attempt > 1 {
                      recordDiagnostic("\(label) 在第 \(attempt) 次尝试后连接成功。")
                  }
-@@ -394,11 +509,21 @@ extension PTPIPSession {
+@@ -394,11 +510,21 @@ extension PTPIPSession {
          eventMonitorTask = Task { [weak self] in
              await self?.runEventMonitorLoop()
          }
@@ -6868,7 +6869,7 @@ index 8524ba9..dcac990 100644
          probeTask?.cancel()
          probeTask = nil
      }
-@@ -406,12 +531,12 @@ extension PTPIPSession {
+@@ -406,12 +532,12 @@ extension PTPIPSession {
      func runEventMonitorLoop() async {
          while !Task.isCancelled {
              do {
@@ -6885,7 +6886,7 @@ index 8524ba9..dcac990 100644
                  if Task.isCancelled {
                      return
                  }
-@@ -440,7 +565,12 @@ extension PTPIPSession {
+@@ -440,7 +566,12 @@ extension PTPIPSession {
              latestAcknowledgedProbeSequence = latestSentProbeSequence
  
          case .event:
@@ -6899,7 +6900,7 @@ index 8524ba9..dcac990 100644
  
          default:
              recordDiagnostic("事件通道收到未处理包：\(packet.type)")
-@@ -454,7 +584,7 @@ extension PTPIPSession {
+@@ -454,7 +585,7 @@ extension PTPIPSession {
          )
      }
  
@@ -6908,7 +6909,7 @@ index 8524ba9..dcac990 100644
          _ operation: () async throws -> T
      ) async throws -> T {
          await acquireCommandChannelAccess()
-@@ -498,16 +628,48 @@ extension PTPIPSession {
+@@ -498,16 +629,48 @@ extension PTPIPSession {
          AppLogger.transport.info("\(message, privacy: .public)")
      }
  
