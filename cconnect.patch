@@ -183,10 +183,10 @@ index 0000000..385ddb6
 +}
 diff --git a/App/GlassTabBar.swift b/App/GlassTabBar.swift
 new file mode 100644
-index 0000000..2841718
+index 0000000..0417f9e
 --- /dev/null
 +++ b/App/GlassTabBar.swift
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,100 @@
 +import SwiftUI
 +
 +/// 底部三栏：控制（连接 + 遥控）、媒体（照片 + 下载）、设置。
@@ -220,6 +220,11 @@ index 0000000..2841718
 +        case .settings: return "gearshape.fill"
 +        }
 +    }
++}
++
++/// 底部 tab 栏统一占位高度：RootTabView 用它预留安全区，页面底部按钮就不会被玻璃条压住。
++enum RootTabLayout {
++    static let tabBarReservedHeight: CGFloat = 58
 +}
 +
 +/// 液态玻璃底部标签栏：选中项图标放大、下方出现高光胶囊。
@@ -439,10 +444,10 @@ index a305814..c623a73 100644
 +    }
 +}
 diff --git a/App/RootTabView.swift b/App/RootTabView.swift
-index 11f0022..d553ee3 100644
+index 11f0022..00ae91e 100644
 --- a/App/RootTabView.swift
 +++ b/App/RootTabView.swift
-@@ -8,61 +8,62 @@ struct RootTabView: View {
+@@ -8,61 +8,64 @@ struct RootTabView: View {
      @ObservedObject var connectionViewModel: ConnectionViewModel
      @ObservedObject var galleryViewModel: GalleryViewModel
      @ObservedObject var downloadViewModel: DownloadManagerViewModel
@@ -523,11 +528,13 @@ index 11f0022..d553ee3 100644
 +                    .navigationTitle("设置")
 +                    .navigationBarTitleDisplayMode(.inline)
 +                }
-+                .safeAreaInset(edge: .bottom) {
-+                    Color.clear.frame(height: 50)
-+                }
              }
          }
++        // 底部先预留一条空白（tab 栏高度），页面自己钉在底部的按钮才会被抬到玻璃条上方；
++        // 玻璃条再以浮层方式画在这条空白上，既保住悬浮观感，又不会再压住任何主按钮。
++        .safeAreaInset(edge: .bottom, spacing: 0) {
++            Color.clear.frame(height: RootTabLayout.tabBarReservedHeight)
++        }
 +        .overlay(alignment: .bottom) {
 +            GlassTabBar(selection: $selection)
 +                .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -536,7 +543,7 @@ index 11f0022..d553ee3 100644
          .overlay(alignment: .top) {
              if let activityTitle = shell.globalActivityTitle {
                  HStack(spacing: 8) {
-@@ -75,16 +76,13 @@ struct RootTabView: View {
+@@ -75,16 +78,13 @@ struct RootTabView: View {
                  }
                  .padding(.horizontal, 14)
                  .padding(.vertical, 9)
@@ -554,7 +561,7 @@ index 11f0022..d553ee3 100644
          .alert(item: $shell.alertContext) { alert in
              Alert(
                  title: Text(alert.title),
-@@ -94,30 +92,3 @@ struct RootTabView: View {
+@@ -94,30 +94,3 @@ struct RootTabView: View {
          }
      }
  }
@@ -1094,10 +1101,10 @@ index 643eaaa..55c4f19 100644
  }
 diff --git a/Features/Camera/CameraWorkspaceView.swift b/Features/Camera/CameraWorkspaceView.swift
 new file mode 100644
-index 0000000..276ebf2
+index 0000000..f51b84e
 --- /dev/null
 +++ b/Features/Camera/CameraWorkspaceView.swift
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,39 @@
 +import SwiftUI
 +
 +/// 控制页 = 连接 + 遥控合体：没连上就是连接向导，连上后直接变成全屏实时遥控。
@@ -1119,9 +1126,6 @@ index 0000000..276ebf2
 +                    .background(GlassScreenBackground())
 +                    .navigationTitle("连接相机")
 +                    .navigationBarTitleDisplayMode(.inline)
-+                }
-+                .safeAreaInset(edge: .bottom) {
-+                    Color.clear.frame(height: 50)
 +                }
 +                .transition(.opacity)
 +            } else {
@@ -1833,7 +1837,7 @@ index f4cd403..733d0dc 100644
      }
  }
 diff --git a/Features/ConnectionSetup/ConnectionViewModel.swift b/Features/ConnectionSetup/ConnectionViewModel.swift
-index f3c3fdb..5821676 100644
+index f3c3fdb..134a72d 100644
 --- a/Features/ConnectionSetup/ConnectionViewModel.swift
 +++ b/Features/ConnectionSetup/ConnectionViewModel.swift
 @@ -1,5 +1,8 @@
@@ -1865,7 +1869,7 @@ index f3c3fdb..5821676 100644
  
      private let preferencesStore: any AppPreferencesStoring
      private let transportFactory: any CameraTransportFactoryProtocol
-@@ -35,35 +51,235 @@ final class ConnectionViewModel: ObservableObject {
+@@ -35,35 +51,231 @@ final class ConnectionViewModel: ObservableObject {
  
          let config = preferencesStore.loadConnectionConfig()
          self.transportMode = config.transportMode
@@ -2025,22 +2029,18 @@ index f3c3fdb..5821676 100644
 +        networkScanProgress = 1
 +        scanDiagnostics = makeDiagnostics(from: report)
 +
-+        let confirmedCount = report.cameras.filter(\.confirmed).count
 +        let elapsed = String(format: "%.1f", report.elapsedSeconds)
 +        shell.appendLog(
-+            "局域网扫描完成：探测 \(report.scannedHostCount) 个地址，端口开放 \(report.openPortHosts.count) 个，确认相机 \(confirmedCount) 台，耗时 \(elapsed) 秒。"
++            "局域网扫描完成：探测 \(report.scannedHostCount) 个地址，端口开放 \(report.openPortHosts.count) 个，耗时 \(elapsed) 秒。"
 +        )
 +
 +        if report.cameras.isEmpty {
 +            networkScanStatus = failureMessage(for: report)
 +            shell.appendLog("局域网扫描结束：未发现相机。\(networkScanStatus ?? "")")
-+        } else if confirmedCount > 0 {
-+            networkScanStatus = "找到 \(confirmedCount) 台相机，点一下即可连接。"
++        } else {
++            networkScanStatus = "找到 \(report.cameras.count) 个开着 \(resolvedPort) 端口的设备，点一下即可连接。"
 +            shell.appendLog("局域网扫描结束：\(report.cameras.map(\.label).joined(separator: "、"))。")
 +            Haptics.notification(.success)
-+        } else {
-+            networkScanStatus = "有 \(report.cameras.count) 个地址开着相机端口，但 PTP/IP 握手没成功——先断开相机上和 SnapBridge 的连接，再点地址重试。"
-+            shell.appendLog("局域网扫描结束：\(report.cameras.map(\.label).joined(separator: "、"))。")
 +        }
 +
 +        return !report.cameras.isEmpty
@@ -2052,7 +2052,7 @@ index f3c3fdb..5821676 100644
 +        }
 +
 +        if !report.openPortHosts.isEmpty {
-+            return "扫到 \(report.openPortHosts.count) 个开着 \(resolvedPort) 端口的设备，但都没完成 PTP/IP 握手。相机如果还被 SnapBridge 占着，先在那边断开，再点下面的地址重试。"
++            return "扫到 \(report.openPortHosts.count) 个开着 \(resolvedPort) 端口的设备，点下面的地址可以试连。"
 +        }
 +
 +        if report.looksBlockedBySystem {
@@ -2110,7 +2110,7 @@ index f3c3fdb..5821676 100644
      }
  
      func setPrioritizeJPEGDownloads(_ isEnabled: Bool) {
-@@ -73,6 +289,54 @@ final class ConnectionViewModel: ObservableObject {
+@@ -73,6 +285,54 @@ final class ConnectionViewModel: ObservableObject {
  
      @discardableResult
      func connect() async -> Bool {
@@ -2165,7 +2165,7 @@ index f3c3fdb..5821676 100644
          let transport = transportFactory.makeTransport()
  
          do {
-@@ -85,7 +349,7 @@ final class ConnectionViewModel: ObservableObject {
+@@ -85,7 +345,7 @@ final class ConnectionViewModel: ObservableObject {
              _ = sessionCoordinator.clearSession()
              await thumbnailService.clear()
  
@@ -2174,7 +2174,7 @@ index f3c3fdb..5821676 100644
              AppLogger.transport.info("Connecting with mode \(config.transportMode.rawValue, privacy: .public)")
              let session = try await transport.connect(using: config)
  
-@@ -128,14 +392,13 @@ final class ConnectionViewModel: ObservableObject {
+@@ -128,14 +388,13 @@ final class ConnectionViewModel: ObservableObject {
      }
  
      private func validatedConfig() throws -> CameraConnectionConfig {
@@ -2191,7 +2191,7 @@ index f3c3fdb..5821676 100644
              port: port,
              transportMode: transportMode,
              autoExportToPhotoLibrary: autoExportToPhotoLibrary,
-@@ -150,10 +413,9 @@ final class ConnectionViewModel: ObservableObject {
+@@ -150,10 +409,9 @@ final class ConnectionViewModel: ObservableObject {
      }
  
      private func persistConfiguration() {
@@ -2483,10 +2483,10 @@ index d472edc..f0cd9d0 100644
      }
 diff --git a/Features/Media/MediaWorkspaceView.swift b/Features/Media/MediaWorkspaceView.swift
 new file mode 100644
-index 0000000..f435d01
+index 0000000..b27a03a
 --- /dev/null
 +++ b/Features/Media/MediaWorkspaceView.swift
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,114 @@
 +import SwiftUI
 +
 +/// 媒体页 = 相机照片 + 本机下载合体，用玻璃分段控件切换。
@@ -2544,9 +2544,6 @@ index 0000000..f435d01
 +            .background(GlassScreenBackground())
 +            .navigationTitle(section.title)
 +            .navigationBarTitleDisplayMode(.inline)
-+        }
-+        .safeAreaInset(edge: .bottom) {
-+            Color.clear.frame(height: 50)
 +        }
 +        .animation(.easeInOut(duration: 0.2), value: section)
 +    }
@@ -3640,7 +3637,7 @@ index bbb0c2b..4d37a9f 100644
          .fullScreenCover(item: $previewSeed) { seed in
 diff --git a/Features/RemoteControl/RemoteControlView.swift b/Features/RemoteControl/RemoteControlView.swift
 new file mode 100644
-index 0000000..e8a2cbf
+index 0000000..d7802c3
 --- /dev/null
 +++ b/Features/RemoteControl/RemoteControlView.swift
 @@ -0,0 +1,649 @@
@@ -3684,7 +3681,7 @@ index 0000000..e8a2cbf
 +                    onExit: {},
 +                    onFullScreen: { isFullScreen = true },
 +                    onDisconnect: onDisconnect,
-+                    bottomInset: 50
++                    bottomInset: 0
 +                )
 +            } else {
 +                disconnectedView
@@ -5207,10 +5204,10 @@ index 2e36032..0a5e938 100644
 +</plist>
 diff --git a/Services/CameraLANScanner.swift b/Services/CameraLANScanner.swift
 new file mode 100644
-index 0000000..9f9c9db
+index 0000000..c63b013
 --- /dev/null
 +++ b/Services/CameraLANScanner.swift
-@@ -0,0 +1,554 @@
+@@ -0,0 +1,499 @@
 +import Darwin
 +import Foundation
 +import Network
@@ -5271,9 +5268,9 @@ index 0000000..9f9c9db
 +///
 +/// 流程分两段，避免原来「一次握手判生死」的问题：
 +/// 1. **端口探测**：用非阻塞 socket + poll 并发探测本机所在网段每个地址的 PTP/IP 端口（默认 15740）。
-+///    这一步只判断「有没有人监听」，超时可以压到 400ms 左右，也不依赖 PTP 协议实现；
-+/// 2. **PTP/IP 握手**：只对端口是通的地址发 `Init Command Request`，拿 `Init Command Ack` 里的相机名。
-+///    握手失败（相机被别的 App 占着、相机忙）不算「没有相机」，会标记成未确认继续展示。
++///    这一步只判断「有没有人监听」，超时可以压到 450ms 左右，也不依赖 PTP 协议实现；
++/// 2. **只按端口开合给结果**：不再对候选地址发 `Init Command Request`。
++///    原因见 `scan()` 里的注释：扫描阶段握手会占住相机唯一的连接名额，让真正的连接被 Init_Fail 拒掉。
 +///
 +/// 顺带把诊断信息带出去：本机网段、端口开放地址、errno 分布，界面可以直接告诉用户卡在哪一步。
 +struct CameraLANScanner: Sendable {
@@ -5281,8 +5278,6 @@ index 0000000..9f9c9db
 +    /// 单个地址的端口探测超时。家用 Wi‑Fi 上 450ms 足够区分「有人监听」和「没人」。
 +    var portProbeTimeoutMilliseconds: Int32 = 450
 +    var portProbeConcurrency: Int = 96
-+    /// PTP/IP 握手超时：尼康相机在局域网模式下偶发要 2 秒以上才回 InitCommandAck。
-+    var handshakeTimeoutSeconds: Double = 3.5
 +    /// 第一遍什么都没找到时补扫一遍，避免刚好卡在相机唤醒的瞬间。
 +    var passes: Int = 2
 +
@@ -5348,30 +5343,15 @@ index 0000000..9f9c9db
 +            return report
 +        }
 +
-+        // 第二段：只握手端口通的地址，最多 32 个，避免把时间耗在死地址上。
-+        let handshakeTargets = Array(report.openPortHosts.prefix(32))
-+        var cameras: [DiscoveredCamera] = []
-+
-+        await withTaskGroup(of: DiscoveredCamera?.self) { group in
-+            for host in handshakeTargets {
-+                group.addTask { [port, handshakeTimeoutSeconds] in
-+                    await Self.handshake(host: host, port: port, timeoutSeconds: handshakeTimeoutSeconds)
-+                }
-+            }
-+
-+            for await camera in group {
-+                guard let camera else { continue }
-+                cameras.append(camera)
-+            }
++        // 第二段：**故意不做 PTP/IP 握手**。
++        // 一旦发了 Init Command Request，相机就会占一个连接名额；自动发现每 5 秒一轮，
++        // 等用户真正点「连接」时相机往往还卡在「已被占用」，直接回 Init_Fail——
++        // 这正是「列表里搜得到、点连接必失败」的根源。15740 端口有人监听就当作相机，
++        // 把握手留给真正的连接动作。
++        let cameraHosts = Array(report.openPortHosts.prefix(32))
++        report.cameras = cameraHosts.map { host in
++            DiscoveredCamera(host: host, port: port, name: "Nikon 相机", confirmed: true)
 +        }
-+
-+        // 端口开着但没握手成功的，也列出来（标成未确认），让用户能点着重试并看到真实报错。
-+        let confirmedHosts = Set(cameras.map(\.host))
-+        for host in handshakeTargets where !confirmedHosts.contains(host) {
-+            cameras.append(DiscoveredCamera(host: host, port: port, name: "待确认设备", confirmed: false))
-+        }
-+
-+        report.cameras = cameras.sorted { Self.numericOrder($0.host) < Self.numericOrder($1.host) }
 +        return report
 +    }
 +
@@ -5454,44 +5434,6 @@ index 0000000..9f9c9db
 +    }
 +
 +    // MARK: - PTP/IP 握手
-+
-+    private static func handshake(host: String, port: Int, timeoutSeconds: Double) async -> DiscoveredCamera? {
-+        let connection = PTPIPTCPConnection(host: host, port: UInt16(clamping: port))
-+
-+        do {
-+            // 局域网模式下强制走 Wi‑Fi：iPhone 在「Wi‑Fi 没有外网」时会倾向把流量丢给蜂窝，
-+            // 相机所在的私有网段就会完全连不上。
-+            try await connection.open(
-+                timeoutSeconds: max(timeoutSeconds, 2.5),
-+                requiredInterfaceType: .wifi
-+            )
-+            try await connection.send(
-+                PTPIPBinary.encodeInitCommandRequest(
-+                    guid: PTPIPSession.loadOrCreateInitiatorGUID(),
-+                    friendlyName: "CConnect"
-+                )
-+            )
-+
-+            let packet = try await connection.receivePacket(timeoutSeconds: timeoutSeconds)
-+            await connection.close()
-+
-+            guard packet.type == .initCommandAck else { return nil }
-+
-+            let name = friendlyName(fromAckPayload: packet.payload)
-+            return DiscoveredCamera(host: host, port: port, name: name)
-+        } catch {
-+            await connection.close()
-+            return nil
-+        }
-+    }
-+
-+    /// Init Command Ack 负载：ConnectionNumber(4) + ResponderGUID(16) + FriendlyName(UTF‑16LE, 以 0 结尾) + ProtocolVersion(4)
-+    private static func friendlyName(fromAckPayload payload: Data) -> String {
-+        guard payload.count > 20 else { return "" }
-+        let nameData = payload.subdata(in: 20 ..< payload.count)
-+        return PTPIPBinary.decodeUTF16NullTerminated(nameData)
-+            .trimmingCharacters(in: .whitespacesAndNewlines)
-+    }
 +
 +    // MARK: - 候选地址
 +
@@ -7363,10 +7305,10 @@ index 0000000..bd79baa
 +    }
 +}
 diff --git a/Services/PTPIPPrimitives.swift b/Services/PTPIPPrimitives.swift
-index a75e984..c07d327 100644
+index a75e984..5ffea9f 100644
 --- a/Services/PTPIPPrimitives.swift
 +++ b/Services/PTPIPPrimitives.swift
-@@ -1,380 +1,458 @@
+@@ -1,380 +1,462 @@
 -import Foundation
 -
 -enum PTPIPPacketType: UInt32, Sendable {
@@ -7910,6 +7852,7 @@ index a75e984..c07d327 100644
 +    case unexpectedResponse(code: UInt16)
 +    case malformedPayload(String)
 +    case sessionUnavailable
++    case initRejected(String)
 +    case timeout(String)
 +
 +    var errorDescription: String? {
@@ -7933,6 +7876,9 @@ index a75e984..c07d327 100644
 +            return "相机返回的数据格式无法解析：\(detail)"
 +        case .sessionUnavailable:
 +            return "PTP/IP 会话尚未建立。"
++        case .initRejected(let detail):
++            let suffix = detail.isEmpty ? "" : "（\(detail)）"
++            return "相机拒绝了连接请求\(suffix)。相机多半还被别的设备占着：请在相机「连接至智能设备」里断开已连接的设备、退出手机上的 SnapBridge，等相机回到等待连接界面后再点一次连接。"
 +        case .timeout(let detail):
 +            return "等待相机响应超时：\(detail)"
 +        }
@@ -8206,10 +8152,10 @@ index a75e984..c07d327 100644
 +    }
 +}
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..8244b4d 100644
+index 8524ba9..2f3f94c 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
-@@ -1,513 +1,522 @@
+@@ -1,513 +1,575 @@
 -import Foundation
 -
 -extension PTPIPSession {
@@ -8766,36 +8712,64 @@ index 8524ba9..8244b4d 100644
 +        resetSessionState()
 +
 +        do {
-+            try await openConnectionWithRetry(commandConnection, label: "命令通道")
-+            recordDiagnostic("命令通道已连接。")
-+            try await commandConnection.send(
-+                PTPIPBinary.encodeInitCommandRequest(
-+                    guid: initiatorGUID,
-+                    friendlyName: PTPIPBinary.defaultFriendlyName
-+                )
-+            )
++            // Init_Fail 多半不是「设备不对」，而是相机此刻还腾不出连接名额：
++            // SnapBridge 还在后台握着、上一轮会话没释放、相机刚唤醒，都会回 Init_Fail，
++            // 等几秒再来一次往往就过了——所以这里重建连接后退避重试，而不是一次就判死。
++            var resolvedAck: (
++                connectionNumber: UInt32,
++                responderGUID: Data,
++                responderFriendlyName: String,
++                protocolVersion: UInt32
++            )?
++            var lastInitFailDetail: String?
 +
-+            let commandAck = try await commandConnection.receivePacket()
-+            switch commandAck.type {
-+            case .initCommandAck:
-+                let ack = try parseInitCommandAck(commandAck.payload)
-+                connectionNumber = ack.connectionNumber
-+                responderFriendlyName = ack.responderFriendlyName.isEmpty ? responderFriendlyName : ack.responderFriendlyName
-+                recordDiagnostic(
-+                    "InitCommandAck: connection=\(ack.connectionNumber) name=\(responderFriendlyName)"
-+                )
-+                guard ack.protocolVersion >> 16 == 0x0001 else {
-+                    throw PTPIPError.invalidProtocolVersion(ack.protocolVersion)
++            for attempt in 1 ... Self.initCommandAttempts {
++                if attempt > 1 {
++                    recordDiagnostic("第 \(attempt) 次 PTP/IP 握手中…")
++                    try await Task.sleep(nanoseconds: Self.initRetryDelayNanoseconds)
 +                }
-+            case .initFail:
-+                throw PTPIPError.malformedPayload("相机拒绝了 PTP/IP 连接请求。")
-+            default:
-+                throw PTPIPError.unexpectedPacket(expected: [.initCommandAck, .initFail], actual: commandAck.type)
++
++                try await openConnectionWithRetry(commandConnection, label: "命令通道")
++                recordDiagnostic("命令通道已连接。")
++                try await commandConnection.send(
++                    PTPIPBinary.encodeInitCommandRequest(
++                        guid: initiatorGUID,
++                        friendlyName: PTPIPBinary.defaultFriendlyName
++                    )
++                )
++
++                let commandAck = try await commandConnection.receivePacket()
++                switch commandAck.type {
++                case .initCommandAck:
++                    let ack = try parseInitCommandAck(commandAck.payload)
++                    guard ack.protocolVersion >> 16 == 0x0001 else {
++                        throw PTPIPError.invalidProtocolVersion(ack.protocolVersion)
++                    }
++                    resolvedAck = ack
++                case .initFail:
++                    lastInitFailDetail = Self.describeInitFail(commandAck.payload)
++                    recordDiagnostic(
++                        "相机返回 Init_Fail（第 \(attempt)/\(Self.initCommandAttempts) 次）：\(lastInitFailDetail ?? "无附加信息")"
++                    )
++                    await commandConnection.close()
++                default:
++                    throw PTPIPError.unexpectedPacket(expected: [.initCommandAck, .initFail], actual: commandAck.type)
++                }
++
++                if resolvedAck != nil { break }
 +            }
 +
-+            guard let connectionNumber else {
-+                throw PTPIPError.sessionUnavailable
++            guard let resolvedAck else {
++                throw PTPIPError.initRejected(lastInitFailDetail ?? "")
 +            }
++
++            connectionNumber = resolvedAck.connectionNumber
++            responderFriendlyName = resolvedAck.responderFriendlyName.isEmpty
++                ? responderFriendlyName
++                : resolvedAck.responderFriendlyName
++            recordDiagnostic(
++                "InitCommandAck: connection=\(resolvedAck.connectionNumber) name=\(responderFriendlyName)"
++            )
 +
 +            try await openConnectionWithRetry(eventConnection, label: "事件通道")
 +            recordDiagnostic("事件通道已连接。")
@@ -8811,9 +8785,30 @@ index 8524ba9..8244b4d 100644
 +                throw PTPIPError.unexpectedPacket(expected: [.initEventAck, .initFail], actual: eventAck.type)
 +            }
 +
++            // PTP/IP 规定必须先 OpenSession 再发其它操作。老顺序是先 GetDeviceInfo 再开会话，
++            // 尼康在这种顺序下会回 SessionNotOpen，看起来就像「握完手什么都不通」。
++            // 相机偶尔还留着上一轮没释放的会话（0x201E），等两秒再试即可。
++            for attempt in 1 ... 3 {
++                do {
++                    _ = try await requestResponseOnlyDirect(
++                        operation: .openSession,
++                        transactionID: 0,
++                        parameters: [1]
++                    )
++                    recordDiagnostic("OpenSession 成功（\(reason)）。")
++                    break
++                } catch PTPIPError.unexpectedResponse(let code) where code == PTPResponseCode.sessionAlreadyOpen.rawValue {
++                    recordDiagnostic("相机还有上一轮会话没释放，等待后重试 \(attempt)/3。")
++                    if attempt == 3 {
++                        throw PTPIPError.initRejected("相机里还留着上一轮没关掉的会话，请等半分钟再连一次。")
++                    }
++                    try await Task.sleep(nanoseconds: 2_000_000_000)
++                }
++            }
++
 +            let rawDeviceInfo = try await requestDataInDirect(
 +                operation: .getDeviceInfo,
-+                transactionID: 0,
++                transactionID: 1,
 +                parameters: []
 +            )
 +            let deviceInfo = try parseDeviceInfo(rawDeviceInfo)
@@ -8827,14 +8822,7 @@ index 8524ba9..8244b4d 100644
 +                recordDiagnostic("设备信息: \(deviceName)")
 +            }
 +
-+            _ = try await requestResponseOnlyDirect(
-+                operation: .openSession,
-+                transactionID: 0,
-+                parameters: [1]
-+            )
-+            recordDiagnostic("OpenSession 成功（\(reason)）。")
-+
-+            nextTransactionID = 1
++            nextTransactionID = 2
 +            isOpen = true
 +            startBackgroundTasksIfNeeded()
 +            return deviceInfo
@@ -9230,6 +9218,17 @@ index 8524ba9..8244b4d 100644
 +    func recordDiagnostic(_ message: String) {
 +        diagnostics.append(message)
 +        AppLogger.transport.info("\(message, privacy: .public)")
++    }
++
++    /// 命令通道握手的尝试次数与退避间隔：Init_Fail 多为「相机被占着」的临时状态。
++    static let initCommandAttempts = 4
++    static let initRetryDelayNanoseconds: UInt64 = 4_000_000_000
++
++    /// Init_Fail 的负载里相机可能附带自己的 GUID / 名字，打一行 hex 进诊断足够定位问题。
++    static func describeInitFail(_ payload: Data) -> String {
++        guard !payload.isEmpty else { return "" }
++        let hex = payload.prefix(24).map { String(format: "%02X", $0) }.joined(separator: " ")
++        return "相机返回 Init_Fail，负载 \(hex)"
 +    }
 +
 +    static func loadOrCreateInitiatorGUID() -> Data {
