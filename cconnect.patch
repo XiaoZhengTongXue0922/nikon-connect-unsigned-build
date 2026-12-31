@@ -183,7 +183,7 @@ index 0000000..385ddb6
 +}
 diff --git a/App/GlassTabBar.swift b/App/GlassTabBar.swift
 new file mode 100644
-index 0000000..7e0fbff
+index 0000000..2841718
 --- /dev/null
 +++ b/App/GlassTabBar.swift
 @@ -0,0 +1,95 @@
@@ -233,11 +233,11 @@ index 0000000..7e0fbff
 +                item(for: tab)
 +            }
 +        }
-+        .padding(.horizontal, 8)
-+        .padding(.vertical, 7)
-+        .glassPill(tintStrength: 0.30)
++        .padding(.horizontal, 6)
++        .padding(.vertical, 4)
++        .glassPill(tintStrength: 0.88)
 +        .padding(.horizontal, 26)
-+        .padding(.bottom, 4)
++        .padding(.bottom, 2)
 +    }
 +
 +    private func item(for tab: RootTab) -> some View {
@@ -250,19 +250,19 @@ index 0000000..7e0fbff
 +                selection = tab
 +            }
 +        } label: {
-+            VStack(spacing: 3) {
++            VStack(spacing: 2) {
 +                Image(systemName: isSelected ? tab.activeIcon : tab.icon)
-+                    .font(.system(size: isSelected ? 23 : 16, weight: isSelected ? .semibold : .regular))
++                    .font(.system(size: isSelected ? 20 : 14, weight: isSelected ? .semibold : .regular))
 +                    .foregroundStyle(isSelected ? AppTheme.accentStrong : AppTheme.inkMuted.opacity(0.85))
-+                    .frame(height: 27)
-+                    .scaleEffect(isSelected ? 1.14 : 1, anchor: .center)
++                    .frame(height: 21)
++                    .scaleEffect(isSelected ? 1.12 : 1, anchor: .center)
 +
 +                Text(tab.title)
-+                    .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
++                    .font(.system(size: 9, weight: isSelected ? .bold : .medium, design: .rounded))
 +                    .foregroundStyle(isSelected ? AppTheme.ink : AppTheme.inkMuted.opacity(0.8))
 +            }
 +            .frame(maxWidth: .infinity)
-+            .padding(.vertical, 6)
++            .padding(.vertical, 3)
 +            .background {
 +                if isSelected {
 +                    Capsule(style: .continuous)
@@ -439,10 +439,10 @@ index a305814..c623a73 100644
 +    }
 +}
 diff --git a/App/RootTabView.swift b/App/RootTabView.swift
-index 11f0022..520fcb3 100644
+index 11f0022..d553ee3 100644
 --- a/App/RootTabView.swift
 +++ b/App/RootTabView.swift
-@@ -8,61 +8,59 @@ struct RootTabView: View {
+@@ -8,61 +8,62 @@ struct RootTabView: View {
      @ObservedObject var connectionViewModel: ConnectionViewModel
      @ObservedObject var galleryViewModel: GalleryViewModel
      @ObservedObject var downloadViewModel: DownloadManagerViewModel
@@ -523,17 +523,20 @@ index 11f0022..520fcb3 100644
 +                    .navigationTitle("设置")
 +                    .navigationBarTitleDisplayMode(.inline)
 +                }
++                .safeAreaInset(edge: .bottom) {
++                    Color.clear.frame(height: 50)
++                }
              }
          }
-+        .safeAreaInset(edge: .bottom, spacing: 0) {
++        .overlay(alignment: .bottom) {
 +            GlassTabBar(selection: $selection)
-+                .padding(.top, 2)
++                .ignoresSafeArea(.keyboard, edges: .bottom)
 +        }
 +        .background(GlassScreenBackground())
          .overlay(alignment: .top) {
              if let activityTitle = shell.globalActivityTitle {
                  HStack(spacing: 8) {
-@@ -75,16 +73,13 @@ struct RootTabView: View {
+@@ -75,16 +76,13 @@ struct RootTabView: View {
                  }
                  .padding(.horizontal, 14)
                  .padding(.vertical, 9)
@@ -551,7 +554,7 @@ index 11f0022..520fcb3 100644
          .alert(item: $shell.alertContext) { alert in
              Alert(
                  title: Text(alert.title),
-@@ -94,30 +89,3 @@ struct RootTabView: View {
+@@ -94,30 +92,3 @@ struct RootTabView: View {
          }
      }
  }
@@ -1091,10 +1094,10 @@ index 643eaaa..bd4c680 100644
  }
 diff --git a/Features/Camera/CameraWorkspaceView.swift b/Features/Camera/CameraWorkspaceView.swift
 new file mode 100644
-index 0000000..f51b84e
+index 0000000..276ebf2
 --- /dev/null
 +++ b/Features/Camera/CameraWorkspaceView.swift
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,42 @@
 +import SwiftUI
 +
 +/// 控制页 = 连接 + 遥控合体：没连上就是连接向导，连上后直接变成全屏实时遥控。
@@ -1116,6 +1119,9 @@ index 0000000..f51b84e
 +                    .background(GlassScreenBackground())
 +                    .navigationTitle("连接相机")
 +                    .navigationBarTitleDisplayMode(.inline)
++                }
++                .safeAreaInset(edge: .bottom) {
++                    Color.clear.frame(height: 50)
 +                }
 +                .transition(.opacity)
 +            } else {
@@ -2088,10 +2094,10 @@ index d472edc..f0cd9d0 100644
      }
 diff --git a/Features/Media/MediaWorkspaceView.swift b/Features/Media/MediaWorkspaceView.swift
 new file mode 100644
-index 0000000..b27a03a
+index 0000000..f435d01
 --- /dev/null
 +++ b/Features/Media/MediaWorkspaceView.swift
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,117 @@
 +import SwiftUI
 +
 +/// 媒体页 = 相机照片 + 本机下载合体，用玻璃分段控件切换。
@@ -2149,6 +2155,9 @@ index 0000000..b27a03a
 +            .background(GlassScreenBackground())
 +            .navigationTitle(section.title)
 +            .navigationBarTitleDisplayMode(.inline)
++        }
++        .safeAreaInset(edge: .bottom) {
++            Color.clear.frame(height: 50)
 +        }
 +        .animation(.easeInOut(duration: 0.2), value: section)
 +    }
@@ -3242,10 +3251,10 @@ index bbb0c2b..4d37a9f 100644
          .fullScreenCover(item: $previewSeed) { seed in
 diff --git a/Features/RemoteControl/RemoteControlView.swift b/Features/RemoteControl/RemoteControlView.swift
 new file mode 100644
-index 0000000..4c42077
+index 0000000..e8a2cbf
 --- /dev/null
 +++ b/Features/RemoteControl/RemoteControlView.swift
-@@ -0,0 +1,646 @@
+@@ -0,0 +1,649 @@
 +import SwiftUI
 +#if canImport(UIKit)
 +import UIKit
@@ -3285,7 +3294,8 @@ index 0000000..4c42077
 +                    showsExit: false,
 +                    onExit: {},
 +                    onFullScreen: { isFullScreen = true },
-+                    onDisconnect: onDisconnect
++                    onDisconnect: onDisconnect,
++                    bottomInset: 50
 +                )
 +            } else {
 +                disconnectedView
@@ -3313,7 +3323,8 @@ index 0000000..4c42077
 +                showsExit: true,
 +                onExit: { isFullScreen = false },
 +                onFullScreen: {},
-+                onDisconnect: onDisconnect
++                onDisconnect: onDisconnect,
++                bottomInset: 0
 +            )
 +            .statusBarHidden(true)
 +        }
@@ -3358,6 +3369,7 @@ index 0000000..4c42077
 +    let onExit: () -> Void
 +    let onFullScreen: () -> Void
 +    var onDisconnect: (() -> Void)? = nil
++    var bottomInset: CGFloat = 0
 +
 +    @State private var activeProperty: RemoteControlViewModel.AdjustableProperty?
 +    @State private var sliderDraft: Double = 0
@@ -3721,7 +3733,7 @@ index 0000000..4c42077
 +        }
 +        .padding(.horizontal, 20)
 +        .padding(.top, 10)
-+        .padding(.bottom, showsExit ? 24 : 10)
++        .padding(.bottom, showsExit ? 24 : 10 + bottomInset)
 +    }
 +
 +    private var videoFocusEnabled: Bool {
