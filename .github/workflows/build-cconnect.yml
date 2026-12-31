@@ -60,6 +60,290 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/cconnect.patch" <<'USERPATCH'
+          diff --git a/App/AppTheme.swift b/App/AppTheme.swift
+          index 773d2d6..ffdfdcd 100644
+          --- a/App/AppTheme.swift
+          +++ b/App/AppTheme.swift
+          @@ -66,6 +66,6 @@ struct MetricTile: View {
+                   }
+                   .padding(.horizontal, 14)
+                   .padding(.vertical, 14)
+          -        .background(AppTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          +        .glassCard(cornerRadius: 20, tintStrength: 0.28)
+               }
+           }
+          diff --git a/App/GlassStyle.swift b/App/GlassStyle.swift
+          new file mode 100644
+          index 0000000..385ddb6
+          --- /dev/null
+          +++ b/App/GlassStyle.swift
+          @@ -0,0 +1,165 @@
+          +import SwiftUI
+          +
+          +/// 液态玻璃（Liquid Glass）风格的基础件：暖白背景 + 柔光球 + 半透明材质卡片 + 高光描边。
+          +enum GlassTheme {
+          +    static let highlight = Color.white
+          +    static let edgeStrong = Color.white.opacity(0.85)
+          +    static let edgeSoft = Color.white.opacity(0.22)
+          +    static let shadow = Color.black.opacity(0.10)
+          +    static let warm = Color(red: 0.99, green: 0.86, blue: 0.55)
+          +    static let cool = Color(red: 0.72, green: 0.86, blue: 1.00)
+          +}
+          +
+          +/// 整屏背景：浅暖底 + 两团柔光，让上层的玻璃卡片有可折射的内容。
+          +struct GlassScreenBackground: View {
+          +    var body: some View {
+          +        ZStack {
+          +            AppTheme.canvas
+          +
+          +            RadialGradient(
+          +                colors: [GlassTheme.warm.opacity(0.55), .clear],
+          +                center: UnitPoint(x: 0.12, y: 0.02),
+          +                startRadius: 8,
+          +                endRadius: 420
+          +            )
+          +
+          +            RadialGradient(
+          +                colors: [GlassTheme.cool.opacity(0.35), .clear],
+          +                center: UnitPoint(x: 0.95, y: 0.55),
+          +                startRadius: 8,
+          +                endRadius: 380
+          +            )
+          +
+          +            RadialGradient(
+          +                colors: [Color.white.opacity(0.9), .clear],
+          +                center: UnitPoint(x: 0.5, y: 0.38),
+          +                startRadius: 4,
+          +                endRadius: 320
+          +            )
+          +        }
+          +        .ignoresSafeArea()
+          +    }
+          +}
+          +
+          +extension View {
+          +    /// 一块液态玻璃板：磨砂材质 + 白高光描边 + 柔和外阴影。
+          +    func glassCard(
+          +        cornerRadius: CGFloat = 28,
+          +        tint: Color = .white,
+          +        tintStrength: Double = 0.35,
+          +        borderWidth: CGFloat = 1
+          +    ) -> some View {
+          +        modifier(
+          +            GlassSurfaceModifier(
+          +                cornerRadius: cornerRadius,
+          +                tint: tint,
+          +                tintStrength: tintStrength,
+          +                borderWidth: borderWidth
+          +            )
+          +        )
+          +    }
+          +}
+          +
+          +private struct GlassSurfaceModifier: ViewModifier {
+          +    let cornerRadius: CGFloat
+          +    let tint: Color
+          +    let tintStrength: Double
+          +    let borderWidth: CGFloat
+          +
+          +    func body(content: Content) -> some View {
+          +        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          +
+          +        content
+          +            .background(.ultraThinMaterial, in: shape)
+          +            .background(tint.opacity(tintStrength), in: shape)
+          +            .overlay(
+          +                shape
+          +                    .strokeBorder(
+          +                        LinearGradient(
+          +                            colors: [
+          +                                GlassTheme.edgeStrong,
+          +                                GlassTheme.edgeSoft,
+          +                                GlassTheme.edgeStrong.opacity(0.45)
+          +                            ],
+          +                            startPoint: .topLeading,
+          +                            endPoint: .bottomTrailing
+          +                        ),
+          +                        lineWidth: borderWidth
+          +                    )
+          +            )
+          +            .shadow(color: GlassTheme.shadow, radius: 22, x: 0, y: 12)
+          +    }
+          +}
+          +
+          +private struct GlassPillModifier: ViewModifier {
+          +    let tint: Color
+          +    let tintStrength: Double
+          +
+          +    func body(content: Content) -> some View {
+          +        let shape = Capsule(style: .continuous)
+          +
+          +        content
+          +            .background(.ultraThinMaterial, in: shape)
+          +            .background(tint.opacity(tintStrength), in: shape)
+          +            .overlay(
+          +                shape
+          +                    .strokeBorder(
+          +                        LinearGradient(
+          +                            colors: [
+          +                                GlassTheme.edgeStrong,
+          +                                GlassTheme.edgeSoft,
+          +                                GlassTheme.edgeStrong.opacity(0.4)
+          +                            ],
+          +                            startPoint: .topLeading,
+          +                            endPoint: .bottomTrailing
+          +                        ),
+          +                        lineWidth: 1
+          +                    )
+          +            )
+          +            .shadow(color: GlassTheme.shadow, radius: 16, x: 0, y: 8)
+          +    }
+          +}
+          +
+          +extension View {
+          +    /// 胶囊形玻璃件：底部标签栏、参数 chip、分段控件都用它。
+          +    func glassPill(tint: Color = .white, tintStrength: Double = 0.32) -> some View {
+          +        modifier(GlassPillModifier(tint: tint, tintStrength: tintStrength))
+          +    }
+          +
+          +    /// 深色玻璃：遥控页叠在实时画面上用，保证黑底上也看得清。
+          +    func darkGlassPill() -> some View {
+          +        self
+          +            .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+          +            .background(Color.black.opacity(0.28), in: Capsule(style: .continuous))
+          +            .overlay(
+          +                Capsule(style: .continuous)
+          +                    .strokeBorder(
+          +                        LinearGradient(
+          +                            colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
+          +                            startPoint: .topLeading,
+          +                            endPoint: .bottomTrailing
+          +                        ),
+          +                        lineWidth: 1
+          +                    )
+          +            )
+          +    }
+          +
+          +    func darkGlassPanel(cornerRadius: CGFloat = 24) -> some View {
+          +        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          +
+          +        return self
+          +            .background(.ultraThinMaterial, in: shape)
+          +            .background(Color.black.opacity(0.30), in: shape)
+          +            .overlay(
+          +                shape
+          +                    .strokeBorder(
+          +                        LinearGradient(
+          +                            colors: [Color.white.opacity(0.5), Color.white.opacity(0.10)],
+          +                            startPoint: .topLeading,
+          +                            endPoint: .bottomTrailing
+          +                        ),
+          +                        lineWidth: 1
+          +                    )
+          +            )
+          +    }
+          +}
+          diff --git a/App/GlassTabBar.swift b/App/GlassTabBar.swift
+          new file mode 100644
+          index 0000000..7e0fbff
+          --- /dev/null
+          +++ b/App/GlassTabBar.swift
+          @@ -0,0 +1,95 @@
+          +import SwiftUI
+          +
+          +/// 底部三栏：控制（连接 + 遥控）、媒体（照片 + 下载）、设置。
+          +enum RootTab: String, CaseIterable, Identifiable {
+          +    case control
+          +    case media
+          +    case settings
+          +
+          +    var id: String { rawValue }
+          +
+          +    var title: String {
+          +        switch self {
+          +        case .control: return "控制"
+          +        case .media: return "媒体"
+          +        case .settings: return "设置"
+          +        }
+          +    }
+          +
+          +    var icon: String {
+          +        switch self {
+          +        case .control: return "camera"
+          +        case .media: return "photo.on.rectangle"
+          +        case .settings: return "gearshape"
+          +        }
+          +    }
+          +
+          +    var activeIcon: String {
+          +        switch self {
+          +        case .control: return "camera.fill"
+          +        case .media: return "photo.on.rectangle.angled"
+          +        case .settings: return "gearshape.fill"
+          +        }
+          +    }
+          +}
+          +
+          +/// 液态玻璃底部标签栏：选中项图标放大、下方出现高光胶囊。
+          +struct GlassTabBar: View {
+          +    @Binding var selection: RootTab
+          +    @Namespace private var pillNamespace
+          +
+          +    var body: some View {
+          +        HStack(spacing: 6) {
+          +            ForEach(RootTab.allCases) { tab in
+          +                item(for: tab)
+          +            }
+          +        }
+          +        .padding(.horizontal, 8)
+          +        .padding(.vertical, 7)
+          +        .glassPill(tintStrength: 0.30)
+          +        .padding(.horizontal, 26)
+          +        .padding(.bottom, 4)
+          +    }
+          +
+          +    private func item(for tab: RootTab) -> some View {
+          +        let isSelected = selection == tab
+          +
+          +        return Button {
+          +            guard selection != tab else { return }
+          +            Haptics.impact(.light)
+          +            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+          +                selection = tab
+          +            }
+          +        } label: {
+          +            VStack(spacing: 3) {
+          +                Image(systemName: isSelected ? tab.activeIcon : tab.icon)
+          +                    .font(.system(size: isSelected ? 23 : 16, weight: isSelected ? .semibold : .regular))
+          +                    .foregroundStyle(isSelected ? AppTheme.accentStrong : AppTheme.inkMuted.opacity(0.85))
+          +                    .frame(height: 27)
+          +                    .scaleEffect(isSelected ? 1.14 : 1, anchor: .center)
+          +
+          +                Text(tab.title)
+          +                    .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
+          +                    .foregroundStyle(isSelected ? AppTheme.ink : AppTheme.inkMuted.opacity(0.8))
+          +            }
+          +            .frame(maxWidth: .infinity)
+          +            .padding(.vertical, 6)
+          +            .background {
+          +                if isSelected {
+          +                    Capsule(style: .continuous)
+          +                        .fill(Color.white.opacity(0.62))
+          +                        .overlay(
+          +                            Capsule(style: .continuous)
+          +                                .strokeBorder(Color.white.opacity(0.9), lineWidth: 1)
+          +                        )
+          +                        .shadow(color: Color.black.opacity(0.06), radius: 8, x: 0, y: 3)
+          +                        .matchedGeometryEffect(id: "glassTabPill", in: pillNamespace)
+          +                }
+          +            }
+          +            .contentShape(Rectangle())
+          +        }
+          +        .buttonStyle(.plain)
+          +        .accessibilityLabel(tab.title)
+          +        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+          +    }
+          +}
           diff --git a/App/NikonConnectApp.swift b/App/NikonConnectApp.swift
           index a305814..c623a73 100644
           --- a/App/NikonConnectApp.swift
@@ -217,58 +501,65 @@ jobs:
           +    }
           +}
           diff --git a/App/RootTabView.swift b/App/RootTabView.swift
-          index 11f0022..b47295f 100644
+          index 11f0022..520fcb3 100644
           --- a/App/RootTabView.swift
           +++ b/App/RootTabView.swift
-          @@ -1,123 +1,136 @@
-          -import SwiftUI
-          -#if canImport(UIKit)
-          -import UIKit
-          -#endif
-          -
-          -struct RootTabView: View {
-          -    @ObservedObject var shell: AppShellViewModel
-          -    @ObservedObject var connectionViewModel: ConnectionViewModel
-          -    @ObservedObject var galleryViewModel: GalleryViewModel
-          -    @ObservedObject var downloadViewModel: DownloadManagerViewModel
-          -
-          -    init(
-          -        shell: AppShellViewModel,
-          -        connectionViewModel: ConnectionViewModel,
-          -        galleryViewModel: GalleryViewModel,
+          @@ -8,61 +8,59 @@ struct RootTabView: View {
+               @ObservedObject var connectionViewModel: ConnectionViewModel
+               @ObservedObject var galleryViewModel: GalleryViewModel
+               @ObservedObject var downloadViewModel: DownloadManagerViewModel
+          +    @ObservedObject var remoteControlViewModel: RemoteControlViewModel
+          +
+          +    @State private var selection: RootTab = .control
+           
+               init(
+                   shell: AppShellViewModel,
+                   connectionViewModel: ConnectionViewModel,
+                   galleryViewModel: GalleryViewModel,
           -        downloadViewModel: DownloadManagerViewModel
-          -    ) {
-          -        self.shell = shell
-          -        self.connectionViewModel = connectionViewModel
-          -        self.galleryViewModel = galleryViewModel
-          -        self.downloadViewModel = downloadViewModel
+          +        downloadViewModel: DownloadManagerViewModel,
+          +        remoteControlViewModel: RemoteControlViewModel
+               ) {
+                   self.shell = shell
+                   self.connectionViewModel = connectionViewModel
+                   self.galleryViewModel = galleryViewModel
+                   self.downloadViewModel = downloadViewModel
           -        configureTabBarAppearance()
-          -    }
-          -
-          -    var body: some View {
+          +        self.remoteControlViewModel = remoteControlViewModel
+               }
+           
+               var body: some View {
           -        TabView {
           -            NavigationStack {
           -                ConnectionContainerView(
-          -                    connectionViewModel: connectionViewModel,
-          -                    galleryViewModel: galleryViewModel,
+          +        ZStack {
+          +            switch selection {
+          +            case .control:
+          +                CameraWorkspaceView(
+          +                    shell: shell,
+                               connectionViewModel: connectionViewModel,
+                               galleryViewModel: galleryViewModel,
           -                    shell: shell
-          -                )
+          +                    remoteControlViewModel: remoteControlViewModel
+                           )
           -            }
           -            .tabItem {
           -                Label("相机", systemImage: "camera")
           -            }
-          -
+           
           -            NavigationStack {
           -                GalleryContainerView(
-          -                    galleryViewModel: galleryViewModel,
-          -                    downloadViewModel: downloadViewModel,
-          -                    connectionViewModel: connectionViewModel
-          -                )
+          +            case .media:
+          +                MediaWorkspaceView(
+                               galleryViewModel: galleryViewModel,
+                               downloadViewModel: downloadViewModel,
+                               connectionViewModel: connectionViewModel
+                           )
           -            }
           -            .tabItem {
           -                Label("照片", systemImage: "photo.on.rectangle")
           -            }
-          -
+           
           -            NavigationStack {
           -                DownloadsContainerView(viewModel: downloadViewModel)
           -            }
@@ -284,39 +575,48 @@ jobs:
           -            }
           -            .tabItem {
           -                Label("设置", systemImage: "gearshape")
-          -            }
-          -        }
-          -        .overlay(alignment: .top) {
-          -            if let activityTitle = shell.globalActivityTitle {
-          -                HStack(spacing: 8) {
-          -                    ProgressView()
-          -                        .controlSize(.small)
-          -                        .tint(AppTheme.accentStrong)
-          -                    Text(activityTitle)
-          -                        .font(.system(.footnote, design: .rounded).weight(.medium))
-          -                        .foregroundStyle(AppTheme.ink)
-          -                }
-          -                .padding(.horizontal, 14)
-          -                .padding(.vertical, 9)
+          +            case .settings:
+          +                NavigationStack {
+          +                    SettingsContainerView(
+          +                        connectionViewModel: connectionViewModel,
+          +                        shell: shell
+          +                    )
+          +                    .background(GlassScreenBackground())
+          +                    .navigationTitle("设置")
+          +                    .navigationBarTitleDisplayMode(.inline)
+          +                }
+                       }
+                   }
+          +        .safeAreaInset(edge: .bottom, spacing: 0) {
+          +            GlassTabBar(selection: $selection)
+          +                .padding(.top, 2)
+          +        }
+          +        .background(GlassScreenBackground())
+                   .overlay(alignment: .top) {
+                       if let activityTitle = shell.globalActivityTitle {
+                           HStack(spacing: 8) {
+          @@ -75,16 +73,13 @@ struct RootTabView: View {
+                           }
+                           .padding(.horizontal, 14)
+                           .padding(.vertical, 9)
           -                .background(AppTheme.surface, in: Capsule())
           -                .shadow(color: AppTheme.shadow, radius: 14, x: 0, y: 6)
-          -                .padding(.top, 12)
-          -                .transition(.move(edge: .top).combined(with: .opacity))
-          -            }
-          -        }
-          -        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: shell.globalActivityTitle)
-          -        .tint(AppTheme.accentStrong)
+          +                .glassPill(tintStrength: 0.5)
+                           .padding(.top, 12)
+                           .transition(.move(edge: .top).combined(with: .opacity))
+                       }
+                   }
+                   .animation(.spring(response: 0.35, dampingFraction: 0.8), value: shell.globalActivityTitle)
+                   .tint(AppTheme.accentStrong)
           -        .background(AppTheme.canvas.ignoresSafeArea())
           -        .applyTabBarChrome()
-          -        .alert(item: $shell.alertContext) { alert in
-          -            Alert(
-          -                title: Text(alert.title),
-          -                message: Text(alert.message),
-          -                dismissButton: .default(Text("确定"))
-          -            )
-          -        }
-          -    }
-          -}
+                   .alert(item: $shell.alertContext) { alert in
+                       Alert(
+                           title: Text(alert.title),
+          @@ -94,30 +89,3 @@ struct RootTabView: View {
+                   }
+               }
+           }
           -
           -private extension View {
           -    @ViewBuilder
@@ -344,142 +644,6 @@ jobs:
           -    UITabBar.appearance().unselectedItemTintColor = UIColor(AppTheme.inkMuted)
           -    #endif
           -}
-          +import SwiftUI
-          +#if canImport(UIKit)
-          +import UIKit
-          +#endif
-          +
-          +struct RootTabView: View {
-          +    @ObservedObject var shell: AppShellViewModel
-          +    @ObservedObject var connectionViewModel: ConnectionViewModel
-          +    @ObservedObject var galleryViewModel: GalleryViewModel
-          +    @ObservedObject var downloadViewModel: DownloadManagerViewModel
-          +    @ObservedObject var remoteControlViewModel: RemoteControlViewModel
-          +
-          +    init(
-          +        shell: AppShellViewModel,
-          +        connectionViewModel: ConnectionViewModel,
-          +        galleryViewModel: GalleryViewModel,
-          +        downloadViewModel: DownloadManagerViewModel,
-          +        remoteControlViewModel: RemoteControlViewModel
-          +    ) {
-          +        self.shell = shell
-          +        self.connectionViewModel = connectionViewModel
-          +        self.galleryViewModel = galleryViewModel
-          +        self.downloadViewModel = downloadViewModel
-          +        self.remoteControlViewModel = remoteControlViewModel
-          +        configureTabBarAppearance()
-          +    }
-          +
-          +    var body: some View {
-          +        TabView {
-          +            NavigationStack {
-          +                ConnectionContainerView(
-          +                    connectionViewModel: connectionViewModel,
-          +                    galleryViewModel: galleryViewModel,
-          +                    shell: shell
-          +                )
-          +            }
-          +            .tabItem {
-          +                Label("相机", systemImage: "camera")
-          +            }
-          +
-          +            NavigationStack {
-          +                GalleryContainerView(
-          +                    galleryViewModel: galleryViewModel,
-          +                    downloadViewModel: downloadViewModel,
-          +                    connectionViewModel: connectionViewModel
-          +                )
-          +            }
-          +            .tabItem {
-          +                Label("照片", systemImage: "photo.on.rectangle")
-          +            }
-          +
-          +            NavigationStack {
-          +                DownloadsContainerView(viewModel: downloadViewModel)
-          +            }
-          +            .tabItem {
-          +                Label("下载", systemImage: "tray.and.arrow.down")
-          +            }
-          +
-          +            NavigationStack {
-          +                RemoteControlContainerView(
-          +                    viewModel: remoteControlViewModel,
-          +                    connectionViewModel: connectionViewModel
-          +                )
-          +            }
-          +            .tabItem {
-          +                Label("遥控", systemImage: "dot.radiowaves.left.and.right")
-          +            }
-          +
-          +            NavigationStack {
-          +                SettingsContainerView(
-          +                    connectionViewModel: connectionViewModel,
-          +                    shell: shell
-          +                )
-          +            }
-          +            .tabItem {
-          +                Label("设置", systemImage: "gearshape")
-          +            }
-          +        }
-          +        .overlay(alignment: .top) {
-          +            if let activityTitle = shell.globalActivityTitle {
-          +                HStack(spacing: 8) {
-          +                    ProgressView()
-          +                        .controlSize(.small)
-          +                        .tint(AppTheme.accentStrong)
-          +                    Text(activityTitle)
-          +                        .font(.system(.footnote, design: .rounded).weight(.medium))
-          +                        .foregroundStyle(AppTheme.ink)
-          +                }
-          +                .padding(.horizontal, 14)
-          +                .padding(.vertical, 9)
-          +                .background(AppTheme.surface, in: Capsule())
-          +                .shadow(color: AppTheme.shadow, radius: 14, x: 0, y: 6)
-          +                .padding(.top, 12)
-          +                .transition(.move(edge: .top).combined(with: .opacity))
-          +            }
-          +        }
-          +        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: shell.globalActivityTitle)
-          +        .tint(AppTheme.accentStrong)
-          +        .background(AppTheme.canvas.ignoresSafeArea())
-          +        .applyTabBarChrome()
-          +        .alert(item: $shell.alertContext) { alert in
-          +            Alert(
-          +                title: Text(alert.title),
-          +                message: Text(alert.message),
-          +                dismissButton: .default(Text("确定"))
-          +            )
-          +        }
-          +    }
-          +}
-          +
-          +private extension View {
-          +    @ViewBuilder
-          +    func applyTabBarChrome() -> some View {
-          +        #if os(iOS)
-          +        self
-          +            .toolbarBackground(AppTheme.surface, for: .tabBar)
-          +            .toolbarBackground(.visible, for: .tabBar)
-          +            .toolbarColorScheme(.light, for: .tabBar)
-          +        #else
-          +        self
-          +        #endif
-          +    }
-          +}
-          +
-          +@MainActor
-          +private func configureTabBarAppearance() {
-          +    #if canImport(UIKit)
-          +    let appearance = UITabBarAppearance()
-          +    appearance.configureWithOpaqueBackground()
-          +    appearance.backgroundColor = UIColor(AppTheme.surface)
-          +    appearance.shadowColor = UIColor(AppTheme.separator)
-          +    UITabBar.appearance().standardAppearance = appearance
-          +    UITabBar.appearance().scrollEdgeAppearance = appearance
-          +    UITabBar.appearance().unselectedItemTintColor = UIColor(AppTheme.inkMuted)
-          +    #endif
-          +}
           diff --git a/Domain/CameraConnectionConfig.swift b/Domain/CameraConnectionConfig.swift
           index e8fdcc2..0a28779 100644
           --- a/Domain/CameraConnectionConfig.swift
@@ -987,6 +1151,51 @@ jobs:
           +        return "iOS 的 USB 访问通道（ExternalAccessory）只对 MFi 认证应用开放，当前未签名安装包无法使用 USB 模式。请改用 STA 模式（相机接路由器）或 AP 模式（相机热点）。"
           +    }
            }
+          diff --git a/Features/Camera/CameraWorkspaceView.swift b/Features/Camera/CameraWorkspaceView.swift
+          new file mode 100644
+          index 0000000..f51b84e
+          --- /dev/null
+          +++ b/Features/Camera/CameraWorkspaceView.swift
+          @@ -0,0 +1,39 @@
+          +import SwiftUI
+          +
+          +/// 控制页 = 连接 + 遥控合体：没连上就是连接向导，连上后直接变成全屏实时遥控。
+          +struct CameraWorkspaceView: View {
+          +    @ObservedObject var shell: AppShellViewModel
+          +    @ObservedObject var connectionViewModel: ConnectionViewModel
+          +    @ObservedObject var galleryViewModel: GalleryViewModel
+          +    @ObservedObject var remoteControlViewModel: RemoteControlViewModel
+          +
+          +    var body: some View {
+          +        ZStack {
+          +            if connectionViewModel.activeSession == nil {
+          +                NavigationStack {
+          +                    ConnectionContainerView(
+          +                        connectionViewModel: connectionViewModel,
+          +                        galleryViewModel: galleryViewModel,
+          +                        shell: shell
+          +                    )
+          +                    .background(GlassScreenBackground())
+          +                    .navigationTitle("连接相机")
+          +                    .navigationBarTitleDisplayMode(.inline)
+          +                }
+          +                .transition(.opacity)
+          +            } else {
+          +                RemoteControlContainerView(
+          +                    viewModel: remoteControlViewModel,
+          +                    connectionViewModel: connectionViewModel,
+          +                    onDisconnect: {
+          +                        remoteControlViewModel.disconnect()
+          +                        connectionViewModel.disconnect()
+          +                        galleryViewModel.resetForDisconnectedSession()
+          +                    }
+          +                )
+          +                .transition(.opacity)
+          +            }
+          +        }
+          +        .animation(.easeInOut(duration: 0.22), value: connectionViewModel.activeSession?.id)
+          +    }
+          +}
           diff --git a/Features/ConnectionSetup/ConnectionContainerView.swift b/Features/ConnectionSetup/ConnectionContainerView.swift
           index 62629af..ab4be4a 100644
           --- a/Features/ConnectionSetup/ConnectionContainerView.swift
@@ -1020,7 +1229,7 @@ jobs:
           -
           diff --git a/Features/ConnectionSetup/ConnectionModeSettingsView.swift b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
           new file mode 100644
-          index 0000000..4f369d1
+          index 0000000..e1d1592
           --- /dev/null
           +++ b/Features/ConnectionSetup/ConnectionModeSettingsView.swift
           @@ -0,0 +1,244 @@
@@ -1046,7 +1255,7 @@ jobs:
           +            .padding(.horizontal, 20)
           +            .padding(.vertical, 20)
           +        }
-          +        .background(AppTheme.canvas.ignoresSafeArea())
+          +        .background(GlassScreenBackground())
           +        .navigationTitle("连接方式")
           +        .navigationBarTitleDisplayMode(.inline)
           +        .onAppear {
@@ -1269,7 +1478,7 @@ jobs:
           +    }
           +}
           diff --git a/Features/ConnectionSetup/ConnectionSetupView.swift b/Features/ConnectionSetup/ConnectionSetupView.swift
-          index f4cd403..ff9301b 100644
+          index f4cd403..a69c7d4 100644
           --- a/Features/ConnectionSetup/ConnectionSetupView.swift
           +++ b/Features/ConnectionSetup/ConnectionSetupView.swift
           @@ -12,6 +12,14 @@ struct ConnectionSetupView: View {
@@ -1300,10 +1509,14 @@ jobs:
            
                        Spacer()
            
-          @@ -89,6 +102,104 @@ struct ConnectionSetupView: View {
-                   .background(AppTheme.canvas.ignoresSafeArea())
-               }
-           
+          @@ -86,7 +99,105 @@ struct ConnectionSetupView: View {
+                       }
+                   }
+                   .frame(maxWidth: .infinity, maxHeight: .infinity)
+          -        .background(AppTheme.canvas.ignoresSafeArea())
+          +        .background(GlassScreenBackground())
+          +    }
+          +
           +    private var modeSection: some View {
           +        CustomCard {
           +            VStack(alignment: .leading, spacing: 14) {
@@ -1400,11 +1613,9 @@ jobs:
           +        }
           +        .buttonStyle(.plain)
           +        .accessibilityLabel(mode.title)
-          +    }
-          +
+               }
+           
                private func readySection(_ session: CameraSession) -> some View {
-                   CustomCard {
-                       VStack(alignment: .leading, spacing: 16) {
           @@ -157,6 +268,6 @@ struct ConnectionSetupView: View {
                }
            
@@ -1839,7 +2050,7 @@ jobs:
                    )
                }
           diff --git a/Features/Downloads/DownloadsView.swift b/Features/Downloads/DownloadsView.swift
-          index d472edc..220ed4e 100644
+          index d472edc..f0cd9d0 100644
           --- a/Features/Downloads/DownloadsView.swift
           +++ b/Features/Downloads/DownloadsView.swift
           @@ -19,6 +19,11 @@ struct DownloadsView: View {
@@ -1854,6 +2065,15 @@ jobs:
            
                var body: some View {
                    ScrollView {
+          @@ -42,7 +47,7 @@ struct DownloadsView: View {
+                       .padding(.horizontal, 20)
+                       .padding(.vertical, 20)
+                   }
+          -        .background(AppTheme.canvas.ignoresSafeArea())
+          +        .background(GlassScreenBackground())
+                   .navigationTitle("下载")
+                   .navigationBarTitleDisplayMode(.inline)
+                   .toolbar {
           @@ -52,6 +57,9 @@ struct DownloadsView: View {
                            }
                        }
@@ -1928,6 +2148,126 @@ jobs:
                        }
                    }
                }
+          diff --git a/Features/Media/MediaWorkspaceView.swift b/Features/Media/MediaWorkspaceView.swift
+          new file mode 100644
+          index 0000000..b27a03a
+          --- /dev/null
+          +++ b/Features/Media/MediaWorkspaceView.swift
+          @@ -0,0 +1,114 @@
+          +import SwiftUI
+          +
+          +/// 媒体页 = 相机照片 + 本机下载合体，用玻璃分段控件切换。
+          +struct MediaWorkspaceView: View {
+          +    enum MediaSection: String, CaseIterable, Identifiable {
+          +        case camera
+          +        case local
+          +
+          +        var id: String { rawValue }
+          +
+          +        var title: String {
+          +            switch self {
+          +            case .camera: return "相机照片"
+          +            case .local: return "本机文件"
+          +            }
+          +        }
+          +
+          +        var systemImage: String {
+          +            switch self {
+          +            case .camera: return "photo.on.rectangle"
+          +            case .local: return "tray.full"
+          +            }
+          +        }
+          +    }
+          +
+          +    @ObservedObject var galleryViewModel: GalleryViewModel
+          +    @ObservedObject var downloadViewModel: DownloadManagerViewModel
+          +    @ObservedObject var connectionViewModel: ConnectionViewModel
+          +
+          +    @State private var section: MediaSection = .camera
+          +    @Namespace private var segmentPill
+          +
+          +    var body: some View {
+          +        NavigationStack {
+          +            VStack(spacing: 0) {
+          +                segmentedControl
+          +                    .padding(.horizontal, 20)
+          +                    .padding(.top, 6)
+          +                    .padding(.bottom, 10)
+          +
+          +                Group {
+          +                    switch section {
+          +                    case .camera:
+          +                        GalleryContainerView(
+          +                            galleryViewModel: galleryViewModel,
+          +                            downloadViewModel: downloadViewModel,
+          +                            connectionViewModel: connectionViewModel
+          +                        )
+          +                    case .local:
+          +                        DownloadsContainerView(viewModel: downloadViewModel)
+          +                    }
+          +                }
+          +                .transition(.opacity)
+          +            }
+          +            .background(GlassScreenBackground())
+          +            .navigationTitle(section.title)
+          +            .navigationBarTitleDisplayMode(.inline)
+          +        }
+          +        .animation(.easeInOut(duration: 0.2), value: section)
+          +    }
+          +
+          +    private var segmentedControl: some View {
+          +        HStack(spacing: 4) {
+          +            ForEach(MediaSection.allCases) { item in
+          +                segmentButton(item)
+          +            }
+          +        }
+          +        .padding(4)
+          +        .glassPill(tintStrength: 0.26)
+          +    }
+          +
+          +    private func segmentButton(_ item: MediaSection) -> some View {
+          +        let isSelected = section == item
+          +
+          +        return Button {
+          +            guard section != item else { return }
+          +            Haptics.impact(.light)
+          +            withAnimation(.spring(response: 0.34, dampingFraction: 0.74)) {
+          +                section = item
+          +            }
+          +        } label: {
+          +            HStack(spacing: 6) {
+          +                Image(systemName: item.systemImage)
+          +                    .font(.system(size: 12, weight: .semibold))
+          +
+          +                Text(item.title)
+          +                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+          +
+          +                if item == .local, !downloadViewModel.downloads.isEmpty {
+          +                    Text("\(downloadViewModel.downloads.count)")
+          +                        .font(.system(size: 10, weight: .bold, design: .rounded))
+          +                        .padding(.horizontal, 5)
+          +                        .padding(.vertical, 1)
+          +                        .background(Color.black.opacity(isSelected ? 0.10 : 0.06), in: Capsule())
+          +                }
+          +            }
+          +            .foregroundStyle(isSelected ? AppTheme.ink : AppTheme.inkMuted)
+          +            .frame(maxWidth: .infinity)
+          +            .padding(.vertical, 9)
+          +            .background {
+          +                if isSelected {
+          +                    Capsule(style: .continuous)
+          +                        .fill(Color.white.opacity(0.85))
+          +                        .overlay(Capsule(style: .continuous).strokeBorder(Color.white, lineWidth: 1))
+          +                        .shadow(color: Color.black.opacity(0.07), radius: 6, x: 0, y: 3)
+          +                        .matchedGeometryEffect(id: "mediaSegmentPill", in: segmentPill)
+          +                }
+          +            }
+          +            .contentShape(Rectangle())
+          +        }
+          +        .buttonStyle(.plain)
+          +    }
+          +}
+          +
           diff --git a/Features/MediaViewer/LocalMediaThumbnailView.swift b/Features/MediaViewer/LocalMediaThumbnailView.swift
           new file mode 100644
           index 0000000..3e1640c
@@ -2949,12 +3289,25 @@ jobs:
           +        }
           +    }
           +}
+          diff --git a/Features/PhotoBrowser/PhotoBrowserView.swift b/Features/PhotoBrowser/PhotoBrowserView.swift
+          index bbb0c2b..4d37a9f 100644
+          --- a/Features/PhotoBrowser/PhotoBrowserView.swift
+          +++ b/Features/PhotoBrowser/PhotoBrowserView.swift
+          @@ -48,7 +48,7 @@ struct PhotoBrowserView: View {
+                       .padding(.horizontal, 20)
+                       .padding(.vertical, 20)
+                   }
+          -        .background(AppTheme.canvas.ignoresSafeArea())
+          +        .background(GlassScreenBackground())
+                   .navigationTitle("照片")
+                   .navigationBarTitleDisplayMode(.inline)
+                   .fullScreenCover(item: $previewSeed) { seed in
           diff --git a/Features/RemoteControl/RemoteControlView.swift b/Features/RemoteControl/RemoteControlView.swift
           new file mode 100644
-          index 0000000..7bd891d
+          index 0000000..4c42077
           --- /dev/null
           +++ b/Features/RemoteControl/RemoteControlView.swift
-          @@ -0,0 +1,605 @@
+          @@ -0,0 +1,646 @@
           +import SwiftUI
           +#if canImport(UIKit)
           +import UIKit
@@ -2963,9 +3316,16 @@ jobs:
           +struct RemoteControlContainerView: View {
           +    @ObservedObject var viewModel: RemoteControlViewModel
           +    @ObservedObject var connectionViewModel: ConnectionViewModel
+          +    var onDisconnect: (() -> Void)? = nil
+          +    var onOpenConnectionSettings: (() -> Void)? = nil
           +
           +    var body: some View {
-          +        RemoteControlView(viewModel: viewModel, connectionViewModel: connectionViewModel)
+          +        RemoteControlView(
+          +            viewModel: viewModel,
+          +            connectionViewModel: connectionViewModel,
+          +            onDisconnect: onDisconnect,
+          +            onOpenConnectionSettings: onOpenConnectionSettings
+          +        )
           +    }
           +}
           +
@@ -2973,6 +3333,8 @@ jobs:
           +struct RemoteControlView: View {
           +    @ObservedObject var viewModel: RemoteControlViewModel
           +    @ObservedObject var connectionViewModel: ConnectionViewModel
+          +    var onDisconnect: (() -> Void)? = nil
+          +    var onOpenConnectionSettings: (() -> Void)? = nil
           +
           +    @State private var isFullScreen = false
           +
@@ -2984,13 +3346,14 @@ jobs:
           +                    cameraName: connectionViewModel.activeSession?.cameraName ?? viewModel.cameraName,
           +                    showsExit: false,
           +                    onExit: {},
-          +                    onFullScreen: { isFullScreen = true }
+          +                    onFullScreen: { isFullScreen = true },
+          +                    onDisconnect: onDisconnect
           +                )
           +            } else {
           +                disconnectedView
           +            }
           +        }
-          +        .background(Color.black.ignoresSafeArea())
+          +        .background(GlassScreenBackground().ignoresSafeArea())
           +        .toolbar(.hidden, for: .navigationBar)
           +        .task {
           +            await viewModel.refreshIfNeeded()
@@ -3011,7 +3374,8 @@ jobs:
           +                cameraName: connectionViewModel.activeSession?.cameraName ?? viewModel.cameraName,
           +                showsExit: true,
           +                onExit: { isFullScreen = false },
-          +                onFullScreen: {}
+          +                onFullScreen: {},
+          +                onDisconnect: onDisconnect
           +            )
           +            .statusBarHidden(true)
           +        }
@@ -3021,17 +3385,27 @@ jobs:
           +        VStack(spacing: 14) {
           +            Image(systemName: "wifi.exclamationmark")
           +                .font(.system(size: 40, weight: .light))
-          +                .foregroundStyle(.white.opacity(0.75))
+          +                .foregroundStyle(AppTheme.inkMuted)
           +
           +            Text("遥控需要先连接相机")
           +                .font(.system(.headline, design: .rounded).weight(.bold))
-          +                .foregroundStyle(.white)
+          +                .foregroundStyle(AppTheme.ink)
           +
-          +            Text("先在“相机”页用 AP 或 STA 模式连上相机，再回到这里——实时画面、参数、快门都会直接显示在这一屏。")
+          +            Text("先在“控制”页用 AP 或 STA 模式连上相机，这一屏会直接变成取景与遥控界面。")
           +                .font(.system(.footnote, design: .rounded))
-          +                .foregroundStyle(.white.opacity(0.65))
+          +                .foregroundStyle(AppTheme.inkMuted)
           +                .multilineTextAlignment(.center)
           +                .padding(.horizontal, 30)
+          +
+          +            if let onOpenConnectionSettings {
+          +                SecondaryActionButton(
+          +                    title: "返回连接向导",
+          +                    systemImage: "arrow.left.arrow.right",
+          +                    expands: false,
+          +                    action: onOpenConnectionSettings
+          +                )
+          +                .padding(.top, 6)
+          +            }
           +        }
           +        .frame(maxWidth: .infinity, maxHeight: .infinity)
           +    }
@@ -3045,6 +3419,7 @@ jobs:
           +    let showsExit: Bool
           +    let onExit: () -> Void
           +    let onFullScreen: () -> Void
+          +    var onDisconnect: (() -> Void)? = nil
           +
           +    @State private var activeProperty: RemoteControlViewModel.AdjustableProperty?
           +    @State private var sliderDraft: Double = 0
@@ -3164,7 +3539,7 @@ jobs:
           +                    .font(.system(size: 13, weight: .bold))
           +                    .foregroundStyle(.white)
           +                    .frame(width: 34, height: 34)
-          +                    .background(Color.black.opacity(0.45), in: Circle())
+          +                    .darkGlassPill().frame(width: 34, height: 34)
           +            }
           +            .buttonStyle(.plain)
           +
@@ -3182,7 +3557,7 @@ jobs:
           +                }
           +                .padding(.horizontal, 9)
           +                .padding(.vertical, 6)
-          +                .background(Color.black.opacity(0.45), in: Capsule())
+          +                .darkGlassPill()
           +            }
           +
           +            Spacer(minLength: 0)
@@ -3205,7 +3580,7 @@ jobs:
           +                    .font(.system(size: 14, weight: .bold))
           +                    .foregroundStyle(.white)
           +                    .frame(width: 34, height: 34)
-          +                    .background(Color.black.opacity(0.45), in: Circle())
+          +                    .darkGlassPill().frame(width: 34, height: 34)
           +            }
           +            .buttonStyle(.plain)
           +        }
@@ -3231,7 +3606,7 @@ jobs:
           +        .foregroundStyle(.white)
           +        .padding(.horizontal, 12)
           +        .padding(.vertical, 7)
-          +        .background(Color.black.opacity(0.55), in: Capsule())
+          +        .darkGlassPill()
           +        .padding(.bottom, 8)
           +    }
           +
@@ -3278,8 +3653,12 @@ jobs:
           +                        .padding(.horizontal, 11)
           +                        .padding(.vertical, 7)
           +                        .background(
-          +                            activeProperty?.id == property.id ? Color.white : Color.black.opacity(0.45),
-          +                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+          +                            activeProperty?.id == property.id ? Color.white : Color.black.opacity(0.38),
+          +                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+          +                        )
+          +                        .overlay(
+          +                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+          +                                .strokeBorder(Color.white.opacity(activeProperty?.id == property.id ? 0.9 : 0.22), lineWidth: 1)
           +                        )
           +                    }
           +                    .buttonStyle(.plain)
@@ -3360,7 +3739,7 @@ jobs:
           +            }
           +        }
           +        .padding(14)
-          +        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          +        .darkGlassPanel(cornerRadius: 20)
           +        .padding(.horizontal, 14)
           +        .padding(.bottom, 8)
           +    }
@@ -3497,6 +3876,20 @@ jobs:
           +                        }
           +                    }
           +                }
+          +
+          +                if let onDisconnect {
+          +                    Section {
+          +                        Button(role: .destructive) {
+          +                            isShowingMore = false
+          +                            viewModel.stopIntervalShooting()
+          +                            onDisconnect()
+          +                        } label: {
+          +                            Label("断开相机连接", systemImage: "wifi.slash")
+          +                        }
+          +                    } footer: {
+          +                        Text("断开后会回到连接向导，可以换 AP / STA 模式或换一台相机重新连接。")
+          +                    }
+          +                }
           +            }
           +            .navigationTitle("更多")
           +            .navigationBarTitleDisplayMode(.inline)
@@ -3560,12 +3953,13 @@ jobs:
           +        }
           +    }
           +}
+          +
           diff --git a/Features/RemoteControl/RemoteControlViewModel.swift b/Features/RemoteControl/RemoteControlViewModel.swift
           new file mode 100644
-          index 0000000..8c9ad9c
+          index 0000000..78dbf55
           --- /dev/null
           +++ b/Features/RemoteControl/RemoteControlViewModel.swift
-          @@ -0,0 +1,557 @@
+          @@ -0,0 +1,593 @@
           +import Foundation
           +import SwiftUI
           +#if canImport(UIKit)
@@ -3862,6 +4256,42 @@ jobs:
           +        statusMessage = "间隔拍摄已停止，共拍 \(intervalShotsTaken) 张。"
           +    }
           +
+          +    // MARK: - 生命周期
+          +
+          +    /// 断开相机时把遥控侧状态全部清干净（取景循环、间隔任务、参数列表都停掉）。
+          +    func disconnect() {
+          +        intervalTask?.cancel()
+          +        intervalTask = nil
+          +        isIntervalShooting = false
+          +        intervalShotsTotalReset()
+          +
+          +        liveViewTask?.cancel()
+          +        liveViewTask = nil
+          +        isLiveViewActive = false
+          +        isCapturing = false
+          +        isFocusing = false
+          +
+          +        liveImage = nil
+          +        liveViewImageData = nil
+          +        liveViewFrameCount = 0
+          +        liveViewFPS = 0
+          +        capturedPhoto = nil
+          +        capturedPhotoFileURL = nil
+          +
+          +        adjustableProperties = []
+          +        pictureControlProperty = nil
+          +        hasLoadedProperties = false
+          +        didConfigureLiveViewSize = false
+          +        snapshot = CameraRemoteControlSnapshot()
+          +        statusMessage = "连接相机后即可遥控拍摄。"
+          +        liveViewHint = nil
+          +    }
+          +
+          +    private func intervalShotsTotalReset() {
+          +        intervalShotsTaken = 0
+          +        intervalTargetCount = 0
+          +    }
+          +
           +    // MARK: - 实时取景
           +
           +    func toggleLiveView() async {
@@ -4136,7 +4566,7 @@ jobs:
                        prioritizeJPEGDownloads: connectionViewModel.prioritizeJPEGDownloads,
                        portInput: connectionViewModel.portInput,
           diff --git a/Features/Settings/SettingsView.swift b/Features/Settings/SettingsView.swift
-          index 4f187d4..ad203ff 100644
+          index 4f187d4..561ac37 100644
           --- a/Features/Settings/SettingsView.swift
           +++ b/Features/Settings/SettingsView.swift
           @@ -1,6 +1,7 @@
@@ -4155,7 +4585,13 @@ jobs:
                            preferencesSection
                            defaultsSection
                            supportSection
-          @@ -24,6 +26,45 @@ struct SettingsView: View {
+          @@ -19,11 +21,50 @@ struct SettingsView: View {
+                       .padding(.horizontal, 20)
+                       .padding(.vertical, 20)
+                   }
+          -        .background(AppTheme.canvas.ignoresSafeArea())
+          +        .background(GlassScreenBackground())
+                   .navigationTitle("设置")
                    .navigationBarTitleDisplayMode(.inline)
                }
            
@@ -4254,6 +4690,79 @@ jobs:
                }
            
                private var downloadPrioritySummary: String {
+          diff --git a/Features/Shared/SharedComponents.swift b/Features/Shared/SharedComponents.swift
+          index 242affe..a493e40 100644
+          --- a/Features/Shared/SharedComponents.swift
+          +++ b/Features/Shared/SharedComponents.swift
+          @@ -38,8 +38,7 @@ struct CustomCard<Content: View>: View {
+                       }
+                       .padding(18)
+                       .frame(maxWidth: .infinity, alignment: .leading)
+          -            .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+          -            .shadow(color: AppTheme.shadow, radius: 18, x: 0, y: 8)
+          +            .glassCard(cornerRadius: 26)
+                   }
+               }
+           }
+          @@ -80,6 +79,18 @@ struct PrimaryActionButton: View {
+                           isEnabled ? AppTheme.ink : AppTheme.surfaceMuted,
+                           in: Capsule()
+                       )
+          +            .overlay(
+          +                Capsule(style: .continuous)
+          +                    .strokeBorder(
+          +                        LinearGradient(
+          +                            colors: [Color.white.opacity(0.55), Color.white.opacity(0.08)],
+          +                            startPoint: .topLeading,
+          +                            endPoint: .bottomTrailing
+          +                        ),
+          +                        lineWidth: 1
+          +                    )
+          +            )
+          +            .shadow(color: Color.black.opacity(0.16), radius: 16, x: 0, y: 10)
+                   }
+                   .buttonStyle(.plain)
+                   .disabled(!isEnabled)
+          @@ -119,11 +130,7 @@ struct SecondaryActionButton: View {
+                       .foregroundStyle(isEnabled ? foreground : AppTheme.inkMuted)
+                       .padding(.horizontal, expands ? 20 : 18)
+                       .padding(.vertical, 14)
+          -            .background(AppTheme.surface, in: Capsule())
+          -            .overlay(
+          -                Capsule()
+          -                    .stroke(AppTheme.border, lineWidth: 1)
+          -            )
+          +            .glassPill(tintStrength: 0.45)
+                   }
+                   .buttonStyle(.plain)
+                   .disabled(!isEnabled)
+          @@ -228,9 +235,19 @@ struct LensGlowView: View {
+           
+                       // Foreground white circle card
+                       Circle()
+          -                .fill(AppTheme.surface)
+          +                .fill(.ultraThinMaterial)
+                           .frame(width: 110, height: 110)
+          -                .shadow(color: AppTheme.shadow, radius: 20, x: 0, y: 10)
+          +                .overlay(
+          +                    Circle().strokeBorder(
+          +                        LinearGradient(
+          +                            colors: [Color.white.opacity(0.95), Color.white.opacity(0.25)],
+          +                            startPoint: .topLeading,
+          +                            endPoint: .bottomTrailing
+          +                        ),
+          +                        lineWidth: 1
+          +                    )
+          +                )
+          +                .shadow(color: GlassTheme.shadow, radius: 22, x: 0, y: 12)
+           
+                       // Inner camera icon
+                       Image(systemName: state == .connected ? "camera.fill" : "camera")
+          @@ -317,3 +334,4 @@ struct ShimmerView: View {
+                       }
+               }
+           }
+          +
           diff --git a/Resources/Info.plist b/Resources/Info.plist
           index 2e36032..0a5e938 100644
           --- a/Resources/Info.plist
