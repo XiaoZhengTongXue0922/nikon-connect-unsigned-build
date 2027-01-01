@@ -7232,10 +7232,10 @@ index 8524ba9..48b11cd 100644
  }
 diff --git a/Services/PTPIPSession+RemoteControl.swift b/Services/PTPIPSession+RemoteControl.swift
 new file mode 100644
-index 0000000..10f2e03
+index 0000000..e7eaaa2
 --- /dev/null
 +++ b/Services/PTPIPSession+RemoteControl.swift
-@@ -0,0 +1,1290 @@
+@@ -0,0 +1,1274 @@
 +import Foundation
 +
 +extension PTPIPSession {
@@ -7654,22 +7654,6 @@ index 0000000..10f2e03
 +        let modeCode = await operationResultCode(operation: .nikonChangeCameraMode, parameters: [1])
 +        isRemoteCameraMode = modeCode == PTPResponseCode.ok.rawValue
 +        recordDiagnostic("0x90C2(1) ChangeCameraMode → \(PTPNikonResponseCode.describe(modeCode))")
-+    }
-+
-+        attempts: Int
-+    ) async -> UInt16? {
-+        var lastCode: UInt16?
-+        for attempt in 1 ... attempts {
-+            let code = await operationResultCode(operation: operation, parameters: [parameter])
-+            lastCode = code
-+            if code == PTPResponseCode.ok.rawValue { return code }
-+            if code == PTPResponseCode.deviceBusy.rawValue {
-+                try? await Task.sleep(nanoseconds: UInt64(attempt) * 150_000_000)
-+                continue
-+            }
-+            return code
-+        }
-+        return lastCode
 +    }
 +
 +    // MARK: - 设备属性
