@@ -6736,7 +6736,7 @@ index a75e984..352ec5a 100644
          operation: PTPOperationCode,
          transactionID: UInt32,
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..40acc5d 100644
+index 8524ba9..4272ed8 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
 @@ -1,9 +1,23 @@
@@ -6947,7 +6947,7 @@ index 8524ba9..40acc5d 100644
              isOpen = true
              startBackgroundTasksIfNeeded()
              return deviceInfo
-@@ -120,11 +207,60 @@ extension PTPIPSession {
+@@ -120,11 +207,74 @@ extension PTPIPSession {
          }
      }
  
@@ -6960,6 +6960,20 @@ index 8524ba9..40acc5d 100644
 +            await performReopenSessionLocked()
 +        }
 +        return reopened ?? false
++    }
++
++    /// TCP 已经被相机掐断（0x9201 等操作中回 ENODATA/连接中断）时，重发 OpenSession
++    /// 救不回来：必须关掉旧 socket、重新走一遍 PTP/IP 握手和 OpenSession。
++    /// 成功后后台任务（事件监看/心跳/事件轮询）也会随 openSessionSequence 一起恢复。
++    func rebuildConnectionAfterDrop(reason: String) async -> Bool {
++        do {
++            _ = try await openSessionSequence(reason: reason)
++            recordDiagnostic("已重建 PTP/IP 连接并恢复会话（\(reason)）。")
++            return true
++        } catch {
++            recordDiagnostic("重建 PTP/IP 连接失败（\(reason)）：\(error.localizedDescription)")
++            return false
++        }
 +    }
 +
 +    /// 重发 OpenSession 的实际逻辑。调用方必须已经持有命令通道互斥锁
@@ -7009,7 +7023,7 @@ index 8524ba9..40acc5d 100644
                  if attempt > 1 {
                      recordDiagnostic("\(label) 在第 \(attempt) 次尝试后连接成功。")
                  }
-@@ -216,6 +352,24 @@ extension PTPIPSession {
+@@ -216,6 +366,24 @@ extension PTPIPSession {
          }
      }
  
@@ -7034,7 +7048,7 @@ index 8524ba9..40acc5d 100644
      func requestResponseOnlyDirect(
          operation: PTPOperationCode,
          transactionID: UInt32,
-@@ -230,7 +384,7 @@ extension PTPIPSession {
+@@ -230,7 +398,7 @@ extension PTPIPSession {
              )
          )
  
@@ -7043,7 +7057,7 @@ index 8524ba9..40acc5d 100644
          let response = try PTPIPBinary.parseResponsePacket(packet)
          try Self.validateResponse(response, expectedTransactionID: transactionID)
          return response
-@@ -268,7 +422,7 @@ extension PTPIPSession {
+@@ -268,7 +436,7 @@ extension PTPIPSession {
              )
          )
  
@@ -7052,7 +7066,7 @@ index 8524ba9..40acc5d 100644
          switch firstPacket.type {
          case .operationResponse:
              let response = try PTPIPBinary.parseResponsePacket(firstPacket)
-@@ -284,7 +438,7 @@ extension PTPIPSession {
+@@ -284,7 +452,7 @@ extension PTPIPSession {
              let reportedTotalBytes = start.totalLength == UInt64.max ? nil : start.totalLength
              var bytesTransferred: UInt64 = 0
              while true {
@@ -7061,7 +7075,7 @@ index 8524ba9..40acc5d 100644
                  try Task.checkCancellation()
                  switch packet.type {
                  case .data:
-@@ -311,7 +465,7 @@ extension PTPIPSession {
+@@ -311,7 +479,7 @@ extension PTPIPSession {
                          await onProgress(bytesTransferred, reportedTotalBytes, part.bytes.count)
                      }
  
@@ -7070,7 +7084,7 @@ index 8524ba9..40acc5d 100644
                      let response = try PTPIPBinary.parseResponsePacket(responsePacket)
                      try Self.validateResponse(response, expectedTransactionID: transactionID)
  
-@@ -394,11 +548,21 @@ extension PTPIPSession {
+@@ -394,11 +562,21 @@ extension PTPIPSession {
          eventMonitorTask = Task { [weak self] in
              await self?.runEventMonitorLoop()
          }
@@ -7092,7 +7106,7 @@ index 8524ba9..40acc5d 100644
          probeTask?.cancel()
          probeTask = nil
      }
-@@ -406,12 +570,12 @@ extension PTPIPSession {
+@@ -406,12 +584,12 @@ extension PTPIPSession {
      func runEventMonitorLoop() async {
          while !Task.isCancelled {
              do {
@@ -7109,7 +7123,7 @@ index 8524ba9..40acc5d 100644
                  if Task.isCancelled {
                      return
                  }
-@@ -440,7 +604,12 @@ extension PTPIPSession {
+@@ -440,7 +618,12 @@ extension PTPIPSession {
              latestAcknowledgedProbeSequence = latestSentProbeSequence
  
          case .event:
@@ -7123,7 +7137,7 @@ index 8524ba9..40acc5d 100644
  
          default:
              recordDiagnostic("事件通道收到未处理包：\(packet.type)")
-@@ -454,7 +623,7 @@ extension PTPIPSession {
+@@ -454,7 +637,7 @@ extension PTPIPSession {
          )
      }
  
@@ -7132,7 +7146,7 @@ index 8524ba9..40acc5d 100644
          _ operation: () async throws -> T
      ) async throws -> T {
          await acquireCommandChannelAccess()
-@@ -498,16 +667,48 @@ extension PTPIPSession {
+@@ -498,16 +681,48 @@ extension PTPIPSession {
          AppLogger.transport.info("\(message, privacy: .public)")
      }
  
@@ -7191,10 +7205,10 @@ index 8524ba9..40acc5d 100644
  }
 diff --git a/Services/PTPIPSession+RemoteControl.swift b/Services/PTPIPSession+RemoteControl.swift
 new file mode 100644
-index 0000000..3ddfa98
+index 0000000..e610102
 --- /dev/null
 +++ b/Services/PTPIPSession+RemoteControl.swift
-@@ -0,0 +1,1399 @@
+@@ -0,0 +1,1428 @@
 +import Foundation
 +
 +extension PTPIPSession {
@@ -8113,7 +8127,6 @@ index 0000000..3ddfa98
 +    /// 这里读 Nikon 的 LiveViewImageSize 枚举，优先选最小档；机型不支持就静默跳过。
 +    func configureLiveViewForFrameRate() async {
 +        await enterRemoteControlMode()
-+        await ensureWirelessControlMode()
 +
 +        guard
 +            let descriptor = try? await fetchDevicePropertyDescriptor(
@@ -8204,23 +8217,48 @@ index 0000000..3ddfa98
 +        return try? reader.readUInt8()
 +    }
 +
-+    /// 启动实时取景（Z 6II / Z 系 Wi‑Fi 实测流程）：
++    /// 启动实时取景。相机把 TCP 掐断（起景期间最常见的失败形态）时，
++    /// 在这里整链路重建（TCP 握手 + OpenSession）后再完整重试一次，用户无感。
++    func startNikonLiveView() async throws {
++        if isLiveViewStreaming { return }
++        do {
++            try await startNikonLiveViewOnce()
++        } catch {
++            guard isRecoverableStartFailure(error) else { throw error }
++            recordDiagnostic("起景时链路被相机断开，自动重建连接与会话后重试一次…")
++            guard await rebuildConnectionAfterDrop(reason: "实时取景重试") else { throw error }
++            try await startNikonLiveViewOnce()
++        }
++    }
++
++    /// 传输层死亡，或 0x9201/首帧返回「无响应 + 底层传输原因」（相机已断链）才算可重建重试。
++    private func isRecoverableStartFailure(_ error: Error) -> Bool {
++        guard let ptpError = error as? PTPIPError else { return false }
++        switch ptpError {
++        case .transportFailure, .connectionClosed, .timeout:
++            return true
++        case .liveViewStartFailed(_, let code, _, let detail):
++            return code == nil && detail != nil
++        default:
++            return false
++        }
++    }
++
++    /// 启动实时取景的单次尝试（Z 6II / Z 系 Wi‑Fi 实测流程，对齐 NikonLink 真机序列）：
 +    /// 1. 0x9435(1) 开写入门；0x90C2(1) 才是把取景真正交给主机的「钥匙」；
 +    /// 2. 读 0xD1A4 LiveViewProhibitCondition，先排除机身侧禁止条件；
 +    /// 3. 读 0xD1A2 LiveViewStatus，相机已在取景就不重复发 0x9201；
-+    /// 4. 0x9201 StartLiveView：0x2019 忙就重试；0xA004 说明主机模式没接管成功，重新接管一次再试；
++    /// 4. 0x9201 StartLiveView：0x2019 忙就重试；0xA004 时先重新接管 0x90C2(1)，
++    ///    再不行才切 0x500E=0x8012 无线遥控档（N-link 回退路径）——不在关键路径上主动写它，
++    ///    NikonLink 在同一台 Z 6II 固件 1.70 上验证过不写 0x500E 直接起景；
 +    /// 5. 轮询 0x90C8 DeviceReady（0x2019 / 0xA200 / 0xA201 / 0xA202 / 0xA207 都算「还没好」）；
 +    /// 6. 拉一帧 0x9428（不支持回退 0x9203）验活——0x9201 回 OK 也可能是假成功。
 +    ///
-+    /// 不再写 0xD1A6（LiveViewSelector）：Z 6II 上它是只读属性，默认就是 0（静态照片取景），
-+    /// 写入只会多一次被拒的 Data-Out 事务。
-+    func startNikonLiveView() async throws {
++    /// 不写 0xD1A6（LiveViewSelector）：Z 6II 上它是只读属性，默认就是 0（静态照片取景）。
++    func startNikonLiveViewOnce() async throws {
 +        if isLiveViewStreaming { return }
 +
 +        await enterRemoteControlMode()
-+        // Z 系机身起实时取景前要先处于「无线遥控」曝光程序模式：先切 0x500E=0x8012
-+        // （成功时函数内部已等 300ms 让机身落状态），停流时恢复原值。
-+        await ensureWirelessControlMode()
 +        // 0x90C2(1) 之后给机身一点时间落状态，马上发 0x9201 容易吃到 0xA004。
 +        try? await Task.sleep(nanoseconds: 120_000_000)
 +
@@ -8299,7 +8337,9 @@ index 0000000..3ddfa98
 +                }
 +
 +                if code == PTPNikonResponseCode.invalidStatus {
-+                    // 0xA004：主机控制模式没接管成功（或被机身收回）。重新发 0x90C2(1) 再试。
++                    // 0xA004：主机控制模式没接管成功（或被机身收回）。
++                    // 回退阶梯：第一轮重新接管 0x90C2(1)；第二轮切无线遥控曝光模式
++                    // （0x500E=0x8012，N-link 路径，平时不写在关键路径上）；还不行才放弃。
 +                    if !reassertedHostMode {
 +                        reassertedHostMode = true
 +                        isRemoteCameraMode = false
@@ -8307,6 +8347,9 @@ index 0000000..3ddfa98
 +                        nikonApplicationModeUnsupported = false
 +                        await enterRemoteControlMode()
 +                        try? await Task.sleep(nanoseconds: 200_000_000)
++                    } else if !wirelessControlModeApplied {
++                        await ensureWirelessControlMode()
++                        try? await Task.sleep(nanoseconds: 250_000_000)
 +                    } else {
 +                        try? await Task.sleep(nanoseconds: 300_000_000)
 +                    }
