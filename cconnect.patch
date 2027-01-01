@@ -8777,7 +8777,7 @@ index 75d7a18..bd4c0b7 100644
      }
  
 diff --git a/Services/PTPIPSession.swift b/Services/PTPIPSession.swift
-index 86f75dd..5b98346 100644
+index 86f75dd..ff6bdac 100644
 --- a/Services/PTPIPSession.swift
 +++ b/Services/PTPIPSession.swift
 @@ -1,10 +1,47 @@
@@ -8889,20 +8889,10 @@ index 86f75dd..5b98346 100644
      }
  
      func establishConnection() async throws -> PTPIPDeviceInfo {
-@@ -47,21 +121,51 @@ actor PTPIPSession {
+@@ -47,16 +121,36 @@ actor PTPIPSession {
          await closeSessionTransport()
      }
  
-+    /// 批量照片读取闸门：与遥控模式（实时取景/遥控拍摄）互斥。
-+    func withBulkAssetLoad<T>(_ body: () async throws -> T) async throws -> T {
-+        bulkAssetLoadTasks += 1
-+        defer { bulkAssetLoadTasks -= 1 }
-+        if isLiveViewStreaming {
-+            recordDiagnostic("注意：实时取景仍在进行中执行批量下载（相机可能拒绝）。")
-+        }
-+        return try await body()
-+    }
-+
 +    /// 等批量照片读取结束（最多等 `timeout` 秒）。返回 false 表示超时仍有读取在进行。
 +    func waitForBulkAssetLoadsIdle(timeout: TimeInterval) async -> Bool {
 +        let deadline = Date().addingTimeInterval(timeout)
@@ -8919,57 +8909,37 @@ index 86f75dd..5b98346 100644
 +            recordDiagnostic("浏览照片前先停止实时取景：遥控模式与批量照片读取互斥。")
 +            await stopNikonLiveView()
 +        }
-+        try await withBulkAssetLoad {
-+            try await loadAssetsPage(limit: limit, resetTraversal: resetTraversal)
-+        }
++        bulkAssetLoadTasks += 1
++        defer { bulkAssetLoadTasks -= 1 }
++        return try await loadAssetsPage(limit: limit, resetTraversal: resetTraversal)
      }
  
      func downloadAsset(handle: UInt32, expectedByteSize: Int64? = nil) async throws -> Data {
 -        try await downloadAssetPayload(handle: handle, expectedByteSize: expectedByteSize)
-+        try await withBulkAssetLoad {
-+            try await downloadAssetPayload(handle: handle, expectedByteSize: expectedByteSize)
-+        }
++        bulkAssetLoadTasks += 1
++        defer { bulkAssetLoadTasks -= 1 }
++        return try await downloadAssetPayload(handle: handle, expectedByteSize: expectedByteSize)
      }
  
      func downloadAssetToTemporaryFile(handle: UInt32, suggestedFileName: String) async throws -> URL {
 -        try await downloadAssetToTemporaryFile(
--            handle: handle,
--            suggestedFileName: suggestedFileName,
--            expectedByteSize: nil,
--            onProgress: nil
--        )
-+        try await withBulkAssetLoad {
-+            try await downloadAssetToTemporaryFile(
-+                handle: handle,
-+                suggestedFileName: suggestedFileName,
-+                expectedByteSize: nil,
-+                onProgress: nil
-+            )
-+        }
-     }
- 
-     func downloadAssetToTemporaryFile(
-@@ -70,12 +174,14 @@ actor PTPIPSession {
++        bulkAssetLoadTasks += 1
++        defer { bulkAssetLoadTasks -= 1 }
++        return try await downloadAssetToTemporaryFilePayload(
+             handle: handle,
+             suggestedFileName: suggestedFileName,
+             expectedByteSize: nil,
+@@ -70,7 +164,9 @@ actor PTPIPSession {
          expectedByteSize: Int64? = nil,
          onProgress: (@Sendable (DownloadTransferProgress) async -> Void)?
      ) async throws -> URL {
 -        try await downloadAssetToTemporaryFilePayload(
--            handle: handle,
--            suggestedFileName: suggestedFileName,
--            expectedByteSize: expectedByteSize,
--            onProgress: onProgress
--        )
-+        try await withBulkAssetLoad {
-+            try await downloadAssetToTemporaryFilePayload(
-+                handle: handle,
-+                suggestedFileName: suggestedFileName,
-+                expectedByteSize: expectedByteSize,
-+                onProgress: onProgress
-+            )
-+        }
-     }
- 
-     func throughputTransferMode(forExpectedByteSize expectedByteSize: Int64?) -> DownloadThroughputTransferMode {
++        bulkAssetLoadTasks += 1
++        defer { bulkAssetLoadTasks -= 1 }
++        return try await downloadAssetToTemporaryFilePayload(
+             handle: handle,
+             suggestedFileName: suggestedFileName,
+             expectedByteSize: expectedByteSize,
 diff --git a/Services/PTPIPTCPConnection.swift b/Services/PTPIPTCPConnection.swift
 index b0ef88d..80b86d5 100644
 --- a/Services/PTPIPTCPConnection.swift
