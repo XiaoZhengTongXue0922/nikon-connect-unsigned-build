@@ -4969,18 +4969,19 @@ index 193df44..d203144 100644
              prioritizeJPEGDownloads: connectionViewModel.prioritizeJPEGDownloads,
              portInput: connectionViewModel.portInput,
 diff --git a/Features/Settings/SettingsView.swift b/Features/Settings/SettingsView.swift
-index 4f187d4..561ac37 100644
+index 4f187d4..5ec1ae3 100644
 --- a/Features/Settings/SettingsView.swift
 +++ b/Features/Settings/SettingsView.swift
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  import SwiftUI
++import UIKit
  
  struct SettingsView: View {
 +    @ObservedObject var connectionViewModel: ConnectionViewModel
      let autoExportToPhotoLibrary: Bool
      let prioritizeJPEGDownloads: Bool
      let portInput: String
-@@ -12,6 +13,7 @@ struct SettingsView: View {
+@@ -12,6 +14,7 @@ struct SettingsView: View {
      var body: some View {
          ScrollView {
              LazyVStack(alignment: .leading, spacing: 24) {
@@ -4988,7 +4989,7 @@ index 4f187d4..561ac37 100644
                  preferencesSection
                  defaultsSection
                  supportSection
-@@ -19,11 +21,50 @@ struct SettingsView: View {
+@@ -19,11 +22,50 @@ struct SettingsView: View {
              .padding(.horizontal, 20)
              .padding(.vertical, 20)
          }
@@ -5040,7 +5041,7 @@ index 4f187d4..561ac37 100644
      private var preferencesSection: some View {
          VStack(alignment: .leading, spacing: 12) {
              SectionHeader(title: "下载行为")
-@@ -31,7 +72,7 @@ struct SettingsView: View {
+@@ -31,7 +73,7 @@ struct SettingsView: View {
              CustomCard {
                  VStack(alignment: .leading, spacing: 14) {
                      Toggle(
@@ -5049,7 +5050,7 @@ index 4f187d4..561ac37 100644
                          isOn: Binding(
                              get: { autoExportToPhotoLibrary },
                              set: { onSetAutoExportToPhotoLibrary($0) }
-@@ -40,6 +81,11 @@ struct SettingsView: View {
+@@ -40,6 +82,11 @@ struct SettingsView: View {
                      .font(.system(.body, design: .rounded).weight(.semibold))
                      .tint(AppTheme.accentStrong)
  
@@ -5061,7 +5062,7 @@ index 4f187d4..561ac37 100644
                      Divider()
  
                      VStack(alignment: .leading, spacing: 8) {
-@@ -85,9 +131,14 @@ struct SettingsView: View {
+@@ -85,9 +132,14 @@ struct SettingsView: View {
                  VStack(alignment: .leading, spacing: 14) {
                      DisclosureGroup("关于此版本") {
                          VStack(alignment: .leading, spacing: 10) {
@@ -5077,7 +5078,26 @@ index 4f187d4..561ac37 100644
                          }
                          .padding(.top, 12)
                      }
-@@ -130,13 +181,11 @@ struct SettingsView: View {
+@@ -99,6 +151,18 @@ struct SettingsView: View {
+ 
+                         DisclosureGroup("运行记录") {
+                             VStack(alignment: .leading, spacing: 12) {
++                                Button {
++                                    let text = activityLog
++                                        .map { "[\(Formatters.logTime($0.timestamp))] \($0.message)" }
++                                        .joined(separator: "\n")
++                                    UIPasteboard.general.string = text
++                                    Haptics.impact(.light)
++                                } label: {
++                                    Label("复制全部诊断日志（发反馈时直接粘贴）", systemImage: "doc.on.doc")
++                                        .font(.system(.footnote, design: .rounded).weight(.semibold))
++                                }
++                                .buttonStyle(.bordered)
++
+                                 ForEach(activityLog.prefix(12)) { entry in
+                                     HStack(alignment: .top, spacing: 8) {
+                                         Circle()
+@@ -130,13 +194,11 @@ struct SettingsView: View {
      }
  
      private var resolvedTarget: String {
@@ -6736,7 +6756,7 @@ index a75e984..352ec5a 100644
          operation: PTPOperationCode,
          transactionID: UInt32,
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..4272ed8 100644
+index 8524ba9..48b11cd 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
 @@ -1,9 +1,23 @@
@@ -6947,7 +6967,7 @@ index 8524ba9..4272ed8 100644
              isOpen = true
              startBackgroundTasksIfNeeded()
              return deviceInfo
-@@ -120,11 +207,74 @@ extension PTPIPSession {
+@@ -120,11 +207,77 @@ extension PTPIPSession {
          }
      }
  
@@ -6964,8 +6984,11 @@ index 8524ba9..4272ed8 100644
 +
 +    /// TCP 已经被相机掐断（0x9201 等操作中回 ENODATA/连接中断）时，重发 OpenSession
 +    /// 救不回来：必须关掉旧 socket、重新走一遍 PTP/IP 握手和 OpenSession。
++    /// 相机是单连接服务器，断链后短时间内不接新 SYN（ZPill 真机铁律），
++    /// 所以重建前先静置约 1.2 秒再发起握手；NikonLink 实测也要等 ~600ms 以上。
 +    /// 成功后后台任务（事件监看/心跳/事件轮询）也会随 openSessionSequence 一起恢复。
 +    func rebuildConnectionAfterDrop(reason: String) async -> Bool {
++        try? await Task.sleep(nanoseconds: 1_200_000_000)
 +        do {
 +            _ = try await openSessionSequence(reason: reason)
 +            recordDiagnostic("已重建 PTP/IP 连接并恢复会话（\(reason)）。")
@@ -7023,7 +7046,7 @@ index 8524ba9..4272ed8 100644
                  if attempt > 1 {
                      recordDiagnostic("\(label) 在第 \(attempt) 次尝试后连接成功。")
                  }
-@@ -216,6 +366,24 @@ extension PTPIPSession {
+@@ -216,6 +369,24 @@ extension PTPIPSession {
          }
      }
  
@@ -7048,7 +7071,7 @@ index 8524ba9..4272ed8 100644
      func requestResponseOnlyDirect(
          operation: PTPOperationCode,
          transactionID: UInt32,
-@@ -230,7 +398,7 @@ extension PTPIPSession {
+@@ -230,7 +401,7 @@ extension PTPIPSession {
              )
          )
  
@@ -7057,7 +7080,7 @@ index 8524ba9..4272ed8 100644
          let response = try PTPIPBinary.parseResponsePacket(packet)
          try Self.validateResponse(response, expectedTransactionID: transactionID)
          return response
-@@ -268,7 +436,7 @@ extension PTPIPSession {
+@@ -268,7 +439,7 @@ extension PTPIPSession {
              )
          )
  
@@ -7066,7 +7089,7 @@ index 8524ba9..4272ed8 100644
          switch firstPacket.type {
          case .operationResponse:
              let response = try PTPIPBinary.parseResponsePacket(firstPacket)
-@@ -284,7 +452,7 @@ extension PTPIPSession {
+@@ -284,7 +455,7 @@ extension PTPIPSession {
              let reportedTotalBytes = start.totalLength == UInt64.max ? nil : start.totalLength
              var bytesTransferred: UInt64 = 0
              while true {
@@ -7075,7 +7098,7 @@ index 8524ba9..4272ed8 100644
                  try Task.checkCancellation()
                  switch packet.type {
                  case .data:
-@@ -311,7 +479,7 @@ extension PTPIPSession {
+@@ -311,7 +482,7 @@ extension PTPIPSession {
                          await onProgress(bytesTransferred, reportedTotalBytes, part.bytes.count)
                      }
  
@@ -7084,7 +7107,7 @@ index 8524ba9..4272ed8 100644
                      let response = try PTPIPBinary.parseResponsePacket(responsePacket)
                      try Self.validateResponse(response, expectedTransactionID: transactionID)
  
-@@ -394,11 +562,21 @@ extension PTPIPSession {
+@@ -394,11 +565,21 @@ extension PTPIPSession {
          eventMonitorTask = Task { [weak self] in
              await self?.runEventMonitorLoop()
          }
@@ -7106,7 +7129,7 @@ index 8524ba9..4272ed8 100644
          probeTask?.cancel()
          probeTask = nil
      }
-@@ -406,12 +584,12 @@ extension PTPIPSession {
+@@ -406,12 +587,12 @@ extension PTPIPSession {
      func runEventMonitorLoop() async {
          while !Task.isCancelled {
              do {
@@ -7123,7 +7146,7 @@ index 8524ba9..4272ed8 100644
                  if Task.isCancelled {
                      return
                  }
-@@ -440,7 +618,12 @@ extension PTPIPSession {
+@@ -440,7 +621,12 @@ extension PTPIPSession {
              latestAcknowledgedProbeSequence = latestSentProbeSequence
  
          case .event:
@@ -7137,7 +7160,7 @@ index 8524ba9..4272ed8 100644
  
          default:
              recordDiagnostic("事件通道收到未处理包：\(packet.type)")
-@@ -454,7 +637,7 @@ extension PTPIPSession {
+@@ -454,7 +640,7 @@ extension PTPIPSession {
          )
      }
  
@@ -7146,7 +7169,7 @@ index 8524ba9..4272ed8 100644
          _ operation: () async throws -> T
      ) async throws -> T {
          await acquireCommandChannelAccess()
-@@ -498,16 +681,48 @@ extension PTPIPSession {
+@@ -498,16 +684,48 @@ extension PTPIPSession {
          AppLogger.transport.info("\(message, privacy: .public)")
      }
  
@@ -7205,10 +7228,10 @@ index 8524ba9..4272ed8 100644
  }
 diff --git a/Services/PTPIPSession+RemoteControl.swift b/Services/PTPIPSession+RemoteControl.swift
 new file mode 100644
-index 0000000..e610102
+index 0000000..55a2d8a
 --- /dev/null
 +++ b/Services/PTPIPSession+RemoteControl.swift
-@@ -0,0 +1,1428 @@
+@@ -0,0 +1,1435 @@
 +import Foundation
 +
 +extension PTPIPSession {
@@ -8218,16 +8241,23 @@ index 0000000..e610102
 +    }
 +
 +    /// 启动实时取景。相机把 TCP 掐断（起景期间最常见的失败形态）时，
-+    /// 在这里整链路重建（TCP 握手 + OpenSession）后再完整重试一次，用户无感。
++    /// 在这里整链路重建（TCP 握手 + OpenSession）后再完整重试，最多重建 2 次。
 +    func startNikonLiveView() async throws {
 +        if isLiveViewStreaming { return }
-+        do {
-+            try await startNikonLiveViewOnce()
-+        } catch {
-+            guard isRecoverableStartFailure(error) else { throw error }
-+            recordDiagnostic("起景时链路被相机断开，自动重建连接与会话后重试一次…")
-+            guard await rebuildConnectionAfterDrop(reason: "实时取景重试") else { throw error }
-+            try await startNikonLiveViewOnce()
++
++        for rebuildAttempt in 0 ... 2 {
++            do {
++                try await startNikonLiveViewOnce()
++                return
++            } catch {
++                guard rebuildAttempt < 2, isRecoverableStartFailure(error) else { throw error }
++                recordDiagnostic(
++                    "起景时链路被相机断开（第 \(rebuildAttempt + 1) 次），自动重建连接与会话后重试…"
++                )
++                guard await rebuildConnectionAfterDrop(reason: "实时取景重试\(rebuildAttempt + 1)") else {
++                    throw error
++                }
++            }
 +        }
 +    }
 +
