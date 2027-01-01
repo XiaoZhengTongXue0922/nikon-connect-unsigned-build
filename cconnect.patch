@@ -7228,10 +7228,10 @@ index 8524ba9..48b11cd 100644
  }
 diff --git a/Services/PTPIPSession+RemoteControl.swift b/Services/PTPIPSession+RemoteControl.swift
 new file mode 100644
-index 0000000..55a2d8a
+index 0000000..7d0abf7
 --- /dev/null
 +++ b/Services/PTPIPSession+RemoteControl.swift
-@@ -0,0 +1,1435 @@
+@@ -0,0 +1,1444 @@
 +import Foundation
 +
 +extension PTPIPSession {
@@ -7635,6 +7635,15 @@ index 0000000..55a2d8a
 +    /// 真正解锁的是 0x90C2(1)。另外 0x2019 DeviceBusy 不能当成功：忙的时候命令并没有落地，
 +    /// 必须重发到回 OK，否则后面所有取景/对焦/参数写入都会被相机拒绝。
 +    func enterRemoteControlMode() async {
++        // 遥控模式与批量照片读取互斥：连接后照片列表还在分批读取时先让它收尾，
++        // 否则接管成功后相机会拒绝继续服务对象下载并掐断 PTP/IP 连接。
++        if bulkAssetLoadTasks > 0 {
++            recordDiagnostic("等待照片批量读取结束后再接管相机（两者互斥）…")
++            let idle = await waitForBulkAssetLoadsIdle(timeout: 30)
++            if !idle {
++                recordDiagnostic("照片批量读取 30 秒内未结束，仍尝试接管相机。")
++            }
++        }
 +        if !isRemoteApplicationMode, !nikonApplicationModeUnsupported {
 +            let code = await retryNikonModeCommand(
 +                operation: .nikonChangeApplicationMode,
@@ -8768,7 +8777,7 @@ index 75d7a18..bd4c0b7 100644
      }
  
 diff --git a/Services/PTPIPSession.swift b/Services/PTPIPSession.swift
-index 86f75dd..af83296 100644
+index 86f75dd..5b98346 100644
 --- a/Services/PTPIPSession.swift
 +++ b/Services/PTPIPSession.swift
 @@ -1,10 +1,47 @@
@@ -8823,7 +8832,7 @@ index 86f75dd..af83296 100644
      static let maxChunkRetryCount = 5
      static let connectionRetryCount = 5
      static let connectionRetryDelayNanoseconds: UInt64 = 300_000_000
-@@ -24,18 +61,50 @@ actor PTPIPSession {
+@@ -24,18 +61,55 @@ actor PTPIPSession {
      var deviceInfo: PTPIPDeviceInfo?
      var downloadStrategy: DownloadStrategy = .fullObjectOnly
      var eventMonitorTask: Task<Void, Never>?
@@ -8864,6 +8873,11 @@ index 86f75dd..af83296 100644
 +    var usesVendorISOProperty = false
 +    /// 正在自动恢复被相机回收的会话（防止重入）。
 +    var isRecoveringSession = false
++    /// 正在执行的批量照片读取任务数（分页元数据 / 整包下载）。
++    /// 相机进入遥控模式（实时取景、遥控拍摄）后不再服务批量对象下载，
++    /// 两者并发会把 PTP/IP 连接直接掐断（真机日志：接管成功 1 秒后 connection closed），
++    /// 因此必须互斥：起景前等批量读取归零，批量读取前先停实时取景。
++    var bulkAssetLoadTasks = 0
  
      init(host: String, port: UInt16) {
          self.host = host
@@ -8875,6 +8889,87 @@ index 86f75dd..af83296 100644
      }
  
      func establishConnection() async throws -> PTPIPDeviceInfo {
+@@ -47,21 +121,51 @@ actor PTPIPSession {
+         await closeSessionTransport()
+     }
+ 
++    /// 批量照片读取闸门：与遥控模式（实时取景/遥控拍摄）互斥。
++    func withBulkAssetLoad<T>(_ body: () async throws -> T) async throws -> T {
++        bulkAssetLoadTasks += 1
++        defer { bulkAssetLoadTasks -= 1 }
++        if isLiveViewStreaming {
++            recordDiagnostic("注意：实时取景仍在进行中执行批量下载（相机可能拒绝）。")
++        }
++        return try await body()
++    }
++
++    /// 等批量照片读取结束（最多等 `timeout` 秒）。返回 false 表示超时仍有读取在进行。
++    func waitForBulkAssetLoadsIdle(timeout: TimeInterval) async -> Bool {
++        let deadline = Date().addingTimeInterval(timeout)
++        while bulkAssetLoadTasks > 0 {
++            if Date() >= deadline { return false }
++            try? await Task.sleep(nanoseconds: 150_000_000)
++        }
++        return true
++    }
++
+     func fetchAssetsPage(limit: Int, resetTraversal: Bool) async throws -> PhotoAssetPage {
+-        try await loadAssetsPage(limit: limit, resetTraversal: resetTraversal)
++        if isLiveViewStreaming {
++            recordDiagnostic("浏览照片前先停止实时取景：遥控模式与批量照片读取互斥。")
++            await stopNikonLiveView()
++        }
++        try await withBulkAssetLoad {
++            try await loadAssetsPage(limit: limit, resetTraversal: resetTraversal)
++        }
+     }
+ 
+     func downloadAsset(handle: UInt32, expectedByteSize: Int64? = nil) async throws -> Data {
+-        try await downloadAssetPayload(handle: handle, expectedByteSize: expectedByteSize)
++        try await withBulkAssetLoad {
++            try await downloadAssetPayload(handle: handle, expectedByteSize: expectedByteSize)
++        }
+     }
+ 
+     func downloadAssetToTemporaryFile(handle: UInt32, suggestedFileName: String) async throws -> URL {
+-        try await downloadAssetToTemporaryFile(
+-            handle: handle,
+-            suggestedFileName: suggestedFileName,
+-            expectedByteSize: nil,
+-            onProgress: nil
+-        )
++        try await withBulkAssetLoad {
++            try await downloadAssetToTemporaryFile(
++                handle: handle,
++                suggestedFileName: suggestedFileName,
++                expectedByteSize: nil,
++                onProgress: nil
++            )
++        }
+     }
+ 
+     func downloadAssetToTemporaryFile(
+@@ -70,12 +174,14 @@ actor PTPIPSession {
+         expectedByteSize: Int64? = nil,
+         onProgress: (@Sendable (DownloadTransferProgress) async -> Void)?
+     ) async throws -> URL {
+-        try await downloadAssetToTemporaryFilePayload(
+-            handle: handle,
+-            suggestedFileName: suggestedFileName,
+-            expectedByteSize: expectedByteSize,
+-            onProgress: onProgress
+-        )
++        try await withBulkAssetLoad {
++            try await downloadAssetToTemporaryFilePayload(
++                handle: handle,
++                suggestedFileName: suggestedFileName,
++                expectedByteSize: expectedByteSize,
++                onProgress: onProgress
++            )
++        }
+     }
+ 
+     func throughputTransferMode(forExpectedByteSize expectedByteSize: Int64?) -> DownloadThroughputTransferMode {
 diff --git a/Services/PTPIPTCPConnection.swift b/Services/PTPIPTCPConnection.swift
 index b0ef88d..80b86d5 100644
 --- a/Services/PTPIPTCPConnection.swift
