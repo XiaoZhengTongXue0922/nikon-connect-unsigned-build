@@ -6462,7 +6462,7 @@ index 0000000..bd79baa
 +    }
 +}
 diff --git a/Services/PTPIPPrimitives.swift b/Services/PTPIPPrimitives.swift
-index a75e984..b27dead 100644
+index a75e984..352ec5a 100644
 --- a/Services/PTPIPPrimitives.swift
 +++ b/Services/PTPIPPrimitives.swift
 @@ -36,6 +36,152 @@ enum PTPOperationCode: UInt16, Sendable {
@@ -6584,7 +6584,7 @@ index a75e984..b27dead 100644
 +        ]
 +        var reasons: [String] = []
 +        var known: UInt32 = 0
-+        for (mask, text) in bits where condition & mask != 0 {
++        for (mask, text) in bits where (condition & mask) != 0 {
 +            reasons.append(text)
 +            known |= mask
 +        }
@@ -6618,12 +6618,18 @@ index a75e984..b27dead 100644
  }
  
  enum PTPResponseCode: UInt16, Sendable {
-@@ -113,9 +259,13 @@ enum PTPIPError: LocalizedError, Sendable {
+@@ -110,12 +256,19 @@ enum PTPIPError: LocalizedError, Sendable {
+     case unsupportedPacketType(UInt32)
+     case unexpectedPacket(expected: [PTPIPPacketType], actual: PTPIPPacketType)
+     case connectionClosed
++    /// socket 层报上来的原始传输错误（NWError / POSIX 错误），保留原文便于诊断。
++    case transportFailure(String)
      case invalidProtocolVersion(UInt32)
      case invalidTransaction(expected: UInt32, actual: UInt32)
      case unexpectedResponse(code: UInt16)
-+    /// 实时取景启动失败：记录卡在哪一步、相机返回了什么码、0xD1A4 禁止条件是什么。
-+    case liveViewStartFailed(step: String, code: UInt16?, prohibit: UInt32)
++    /// 实时取景启动失败：记录卡在哪一步、相机返回了什么码、0xD1A4 禁止条件是什么、
++    /// 以及没有响应时的底层原因（超时 / 连接被关闭 / 事务号不匹配等）。
++    case liveViewStartFailed(step: String, code: UInt16?, prohibit: UInt32, detail: String?)
      case malformedPayload(String)
      case sessionUnavailable
 +    case initRejected(String)
@@ -6632,14 +6638,28 @@ index a75e984..b27dead 100644
  
      var errorDescription: String? {
          switch self {
-@@ -133,20 +283,41 @@ enum PTPIPError: LocalizedError, Sendable {
+@@ -128,25 +281,55 @@ enum PTPIPError: LocalizedError, Sendable {
+             return "收到的 PTP/IP 包类型不符合预期。期望：\(expectedText)，实际：\(actual)。"
+         case .connectionClosed:
+             return "相机连接已关闭。"
++        case .transportFailure(let detail):
++            return "与相机的连接中断：\(detail)"
+         case .invalidProtocolVersion(let version):
+             return "相机返回了不兼容的 PTP/IP 协议版本：0x\(String(version, radix: 16))。"
          case .invalidTransaction(let expected, let actual):
              return "PTP 事务号不匹配。期望 \(expected)，实际 \(actual)。"
          case .unexpectedResponse(let code):
 -            return "相机返回了错误响应：0x\(String(code, radix: 16))。"
 +            return "相机返回了错误响应：\(PTPNikonResponseCode.describe(code))。"
-+        case .liveViewStartFailed(let step, let code, let prohibit):
-+            var text = "无法开启实时取景：\(step) 返回 \(PTPNikonResponseCode.describe(code))"
++        case .liveViewStartFailed(let step, let code, let prohibit, let detail):
++            var text: String
++            if let code {
++                text = "无法开启实时取景：\(step) 返回 \(PTPNikonResponseCode.describe(code))"
++            } else {
++                var reason = "无法开启实时取景：\(step) 没有收到相机响应"
++                if let detail, !detail.isEmpty { reason += "（\(detail)）" }
++                text = reason
++            }
 +            if prohibit != 0 {
 +                text += "；相机报告的取景禁止条件 0xD1A4 = \(PTPNikonResponseCode.describeLiveViewProhibit(prohibit))"
 +            }
@@ -6676,7 +6696,7 @@ index a75e984..b27dead 100644
  }
  
  struct PTPDataReader {
-@@ -298,6 +469,38 @@ extension PTPIPBinary {
+@@ -298,6 +481,38 @@ extension PTPIPBinary {
          encodePacket(type: .probeResponse, payload: Data())
      }
  
@@ -6716,7 +6736,7 @@ index a75e984..b27dead 100644
          operation: PTPOperationCode,
          transactionID: UInt32,
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..d3b028e 100644
+index 8524ba9..40acc5d 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
 @@ -1,9 +1,23 @@
@@ -6743,7 +6763,7 @@ index 8524ba9..d3b028e 100644
              do {
                  _ = try await requestResponseOnly(
                      operation: .closeSession,
-@@ -31,6 +45,18 @@ extension PTPIPSession {
+@@ -31,6 +45,21 @@ extension PTPIPSession {
          responderFriendlyName = "Nikon 相机"
          nextTransactionID = 1
          isOpen = false
@@ -6756,13 +6776,16 @@ index 8524ba9..d3b028e 100644
 +        usesVendorShutterProperty = false
 +        usesVendorISOProperty = false
 +        isRecoveringSession = false
++        lastOperationErrorDescription = nil
++        savedExposureProgramBytes = nil
++        wirelessControlModeApplied = false
 +        pendingObjectHandles.removeAll()
 +        pendingCaptureCompleteCount = 0
 +        recentEvents.removeAll()
      }
  
      func openSessionSequence(reason: String) async throws -> PTPIPDeviceInfo {
-@@ -40,40 +66,70 @@ extension PTPIPSession {
+@@ -40,54 +69,119 @@ extension PTPIPSession {
          resetSessionState()
  
          do {
@@ -6851,6 +6874,12 @@ index 8524ba9..d3b028e 100644
 +                "InitCommandAck: connection=\(resolvedAck.connectionNumber) name=\(responderFriendlyName)"
 +            )
 +
++            // 事件通道不能紧跟 InitCommandAck 立刻建立：EXPEED 6/7 机身（Z6II 实测）会把
++            // 过早建立的事件通道在十来毫秒内复位，随后连带掐掉整条 PTP/IP 会话。
++            // 真机日志里成功的轮次全部等了 ≥650ms，这里固定慢一拍。
++            recordDiagnostic("等待 650ms 让机身稳定后再建立事件通道…")
++            try await Task.sleep(nanoseconds: 650_000_000)
++
              try await openConnectionWithRetry(eventConnection, label: "事件通道")
              recordDiagnostic("事件通道已连接。")
 -            try await eventConnection.send(PTPIPBinary.encodeInitEventRequest(connectionNumber: connectionNumber))
@@ -6858,7 +6887,19 @@ index 8524ba9..d3b028e 100644
  
              let eventAck = try await eventConnection.receivePacket()
              switch eventAck.type {
-@@ -85,9 +141,30 @@ extension PTPIPSession {
+             case .initEventAck:
+                 recordDiagnostic("InitEventAck: PTP/IP 双通道握手完成。")
++                // 必须在事件通道立刻发一次 Probe_Request(PING)：不发的话相机（EXPEED 6/7）
++                // 会在几秒内判定主机失联并断开整条会话——表现就是「刚连上就断 / 后续命令无响应」。
++                do {
++                    try await eventConnection.send(PTPIPBinary.encodeProbeRequest())
++                    recordDiagnostic("事件通道已发送 Probe_Request(PING)。")
++                } catch {
++                    recordDiagnostic("事件通道发送 Probe_Request 失败：\(error.localizedDescription)")
++                }
+             case .initFail:
+                 throw PTPIPError.malformedPayload("相机拒绝了 Event 通道连接。")
+             default:
                  throw PTPIPError.unexpectedPacket(expected: [.initEventAck, .initFail], actual: eventAck.type)
              }
  
@@ -6890,7 +6931,7 @@ index 8524ba9..d3b028e 100644
                  parameters: []
              )
              let deviceInfo = try parseDeviceInfo(rawDeviceInfo)
-@@ -101,14 +178,7 @@ extension PTPIPSession {
+@@ -101,14 +195,7 @@ extension PTPIPSession {
                  recordDiagnostic("设备信息: \(deviceName)")
              }
  
@@ -6906,7 +6947,7 @@ index 8524ba9..d3b028e 100644
              isOpen = true
              startBackgroundTasksIfNeeded()
              return deviceInfo
-@@ -120,11 +190,58 @@ extension PTPIPSession {
+@@ -120,11 +207,60 @@ extension PTPIPSession {
          }
      }
  
@@ -6948,6 +6989,8 @@ index 8524ba9..d3b028e 100644
 +            isLiveViewStreaming = false
 +            isRemoteCameraMode = false
 +            isRemoteApplicationMode = false
++            savedExposureProgramBytes = nil
++            wirelessControlModeApplied = false
 +            lastCommandActivityAt = Date()
 +            recordDiagnostic("相机回收了会话，已自动重发 OpenSession 恢复。")
 +        }
@@ -6966,7 +7009,68 @@ index 8524ba9..d3b028e 100644
                  if attempt > 1 {
                      recordDiagnostic("\(label) 在第 \(attempt) 次尝试后连接成功。")
                  }
-@@ -394,11 +511,21 @@ extension PTPIPSession {
+@@ -216,6 +352,24 @@ extension PTPIPSession {
+         }
+     }
+ 
++    /// 从命令通道读下一个「业务包」：期间若相机发来 Probe_Request(保活探测) 立即回
++    /// Probe_Response，Probe_Response 静默忽略。不回应相机探测的话，机身会判定主机
++    /// 失联并把整条 PTP/IP 会话掐掉（表现为命令突然「无响应」或刚连上就断）。
++    func receiveCommandPacket(timeoutSeconds: Double? = 10) async throws -> PTPIPRawPacket {
++        while true {
++            let packet = try await commandConnection.receivePacket(timeoutSeconds: timeoutSeconds)
++            switch packet.type {
++            case .probeRequest:
++                try? await commandConnection.send(PTPIPBinary.encodeProbeResponse())
++                continue
++            case .probeResponse:
++                continue
++            default:
++                return packet
++            }
++        }
++    }
++
+     func requestResponseOnlyDirect(
+         operation: PTPOperationCode,
+         transactionID: UInt32,
+@@ -230,7 +384,7 @@ extension PTPIPSession {
+             )
+         )
+ 
+-        let packet = try await commandConnection.receivePacket()
++        let packet = try await receiveCommandPacket(timeoutSeconds: 10)
+         let response = try PTPIPBinary.parseResponsePacket(packet)
+         try Self.validateResponse(response, expectedTransactionID: transactionID)
+         return response
+@@ -268,7 +422,7 @@ extension PTPIPSession {
+             )
+         )
+ 
+-        let firstPacket = try await commandConnection.receivePacket()
++        let firstPacket = try await receiveCommandPacket(timeoutSeconds: 10)
+         switch firstPacket.type {
+         case .operationResponse:
+             let response = try PTPIPBinary.parseResponsePacket(firstPacket)
+@@ -284,7 +438,7 @@ extension PTPIPSession {
+             let reportedTotalBytes = start.totalLength == UInt64.max ? nil : start.totalLength
+             var bytesTransferred: UInt64 = 0
+             while true {
+-                let packet = try await commandConnection.receivePacket(timeoutSeconds: 30)
++                let packet = try await receiveCommandPacket(timeoutSeconds: 30)
+                 try Task.checkCancellation()
+                 switch packet.type {
+                 case .data:
+@@ -311,7 +465,7 @@ extension PTPIPSession {
+                         await onProgress(bytesTransferred, reportedTotalBytes, part.bytes.count)
+                     }
+ 
+-                    let responsePacket = try await commandConnection.receivePacket(timeoutSeconds: 30)
++                    let responsePacket = try await receiveCommandPacket(timeoutSeconds: 30)
+                     let response = try PTPIPBinary.parseResponsePacket(responsePacket)
+                     try Self.validateResponse(response, expectedTransactionID: transactionID)
+ 
+@@ -394,11 +548,21 @@ extension PTPIPSession {
          eventMonitorTask = Task { [weak self] in
              await self?.runEventMonitorLoop()
          }
@@ -6988,7 +7092,7 @@ index 8524ba9..d3b028e 100644
          probeTask?.cancel()
          probeTask = nil
      }
-@@ -406,12 +533,12 @@ extension PTPIPSession {
+@@ -406,12 +570,12 @@ extension PTPIPSession {
      func runEventMonitorLoop() async {
          while !Task.isCancelled {
              do {
@@ -7005,7 +7109,7 @@ index 8524ba9..d3b028e 100644
                  if Task.isCancelled {
                      return
                  }
-@@ -440,7 +567,12 @@ extension PTPIPSession {
+@@ -440,7 +604,12 @@ extension PTPIPSession {
              latestAcknowledgedProbeSequence = latestSentProbeSequence
  
          case .event:
@@ -7019,7 +7123,7 @@ index 8524ba9..d3b028e 100644
  
          default:
              recordDiagnostic("事件通道收到未处理包：\(packet.type)")
-@@ -454,7 +586,7 @@ extension PTPIPSession {
+@@ -454,7 +623,7 @@ extension PTPIPSession {
          )
      }
  
@@ -7028,7 +7132,7 @@ index 8524ba9..d3b028e 100644
          _ operation: () async throws -> T
      ) async throws -> T {
          await acquireCommandChannelAccess()
-@@ -498,16 +630,48 @@ extension PTPIPSession {
+@@ -498,16 +667,48 @@ extension PTPIPSession {
          AppLogger.transport.info("\(message, privacy: .public)")
      }
  
@@ -7087,10 +7191,10 @@ index 8524ba9..d3b028e 100644
  }
 diff --git a/Services/PTPIPSession+RemoteControl.swift b/Services/PTPIPSession+RemoteControl.swift
 new file mode 100644
-index 0000000..b57b836
+index 0000000..3ddfa98
 --- /dev/null
 +++ b/Services/PTPIPSession+RemoteControl.swift
-@@ -0,0 +1,1307 @@
+@@ -0,0 +1,1399 @@
 +import Foundation
 +
 +extension PTPIPSession {
@@ -7266,13 +7370,21 @@ index 0000000..b57b836
 +
 +    // MARK: - 后台心跳 / 事件轮询循环
 +
-+    /// 空闲心跳：Nikon 机身一段时间没有任何 PTP 流量会主动回收会话；
-+    /// DeviceReady(0x90C8) 是官方遥控流程里本来就会反复发的轻量操作。
++    /// 后台保活：
++    /// - 每 4 秒在事件通道发一次 Probe_Request(PING)：Z 系机身对事件通道很敏感，
++    ///   长时间没有任何探测/事件流量会判定主机失联并掐掉整条 PTP/IP 会话；
++    /// - 命令通道空闲超过 5 秒时再补一条 DeviceReady(0x90C8) 当心跳（取景/传输繁忙时不发，
++    ///   避免和取帧抢命令通道）。
 +    func runKeepAliveLoop() async {
 +        while !Task.isCancelled {
-+            try? await Task.sleep(nanoseconds: 8_000_000_000)
++            try? await Task.sleep(nanoseconds: 4_000_000_000)
 +            if Task.isCancelled { return }
 +            guard isOpen else { return }
++            do {
++                try await eventConnection.send(PTPIPBinary.encodeProbeRequest())
++            } catch {
++                recordDiagnostic("事件通道心跳 Probe_Request 发送失败：\(error.localizedDescription)")
++            }
 +            if Date().timeIntervalSince(lastCommandActivityAt) < 5 { continue }
 +            _ = await operationResultCode(operation: .nikonDeviceReady)
 +        }
@@ -7310,6 +7422,10 @@ index 0000000..b57b836
 +        } catch let error as PTPIPError {
 +            let mapped = await handleTransportFailureIfNeeded(error, operation: operation)
 +            throw mapped
++        } catch {
++            let wrapped = PTPIPError.transportFailure(error.localizedDescription)
++            let mapped = await handleTransportFailureIfNeeded(wrapped, operation: operation)
++            throw mapped
 +        }
 +
 +        guard first.code == PTPResponseCode.sessionNotOpen.rawValue, isOpen else {
@@ -7331,6 +7447,10 @@ index 0000000..b57b836
 +        } catch let error as PTPIPError {
 +            let mapped = await handleTransportFailureIfNeeded(error, operation: operation)
 +            throw mapped
++        } catch {
++            let wrapped = PTPIPError.transportFailure(error.localizedDescription)
++            let mapped = await handleTransportFailureIfNeeded(wrapped, operation: operation)
++            throw mapped
 +        }
 +    }
 +
@@ -7341,7 +7461,7 @@ index 0000000..b57b836
 +        operation: PTPOperationCode
 +    ) async -> PTPIPError {
 +        switch error {
-+        case .timeout, .connectionClosed:
++        case .timeout, .connectionClosed, .transportFailure:
 +            recordDiagnostic("命令通道传输失败（\(operation)）：\(error.localizedDescription)。会话标记为失效。")
 +            if isOpen {
 +                isOpen = false
@@ -7410,16 +7530,18 @@ index 0000000..b57b836
 +            var responseCode: UInt16?
 +
 +            receiveLoop: while true {
-+                let packet = try await commandConnection.receivePacket(timeoutSeconds: 30)
++                let packet = try await receiveCommandPacket(timeoutSeconds: 30)
 +
 +                switch packet.type {
 +                case .operationResponse:
 +                    let response = try PTPIPBinary.parseResponsePacket(packet)
 +                    guard response.transactionID == transactionID else {
-+                        throw PTPIPError.invalidTransaction(
-+                            expected: transactionID,
-+                            actual: response.transactionID
++                        // 迟到/错位响应不直接判死链路：记一笔后继续等本次事务的响应，
++                        // 真正收不到会走 30 秒超时路径，由上层决定是否重连。
++                        recordDiagnostic(
++                            "忽略事务号不匹配的响应：期望 \(transactionID)，实际 \(response.transactionID)（\(PTPNikonResponseCode.describe(response.code))）"
 +                        )
++                        continue receiveLoop
 +                    }
 +                    responseCode = response.code
 +                    break receiveLoop
@@ -7430,10 +7552,8 @@ index 0000000..b57b836
 +                case .data:
 +                    let part = try PTPIPBinary.parseDataPayload(packet.payload)
 +                    guard part.transactionID == transactionID else {
-+                        throw PTPIPError.invalidTransaction(
-+                            expected: transactionID,
-+                            actual: part.transactionID
-+                        )
++                        recordDiagnostic("忽略事务号不匹配的数据包：期望 \(transactionID)，实际 \(part.transactionID)")
++                        continue receiveLoop
 +                    }
 +                    collected.append(part.bytes)
 +
@@ -7458,8 +7578,11 @@ index 0000000..b57b836
 +        parameters: [UInt32] = []
 +    ) async -> UInt16? {
 +        do {
-+            return try await transact(operation: operation, parameters: parameters).code
++            let code = try await transact(operation: operation, parameters: parameters).code
++            lastOperationErrorDescription = nil
++            return code
 +        } catch {
++            lastOperationErrorDescription = error.localizedDescription
 +            recordDiagnostic("操作 \(operation) 失败：\(error.localizedDescription)")
 +            return nil
 +        }
@@ -7932,10 +8055,65 @@ index 0000000..b57b836
 +
 +    // MARK: - 实时取景
 +
++    /// 曝光程序模式(0x500E) 的「无线遥控/监看」取值（Z 系真机实测，参考 N-link）。
++    /// 起实时取景前需要先切到这个模式并等约 300ms 让机身落状态；停流时恢复原值。
++    static let nikonExposureProgramRemoteMode: UInt16 = 0x8012
++    static let nikonExposureProgramProperty: UInt16 = 0x500E
++
++    /// 把曝光程序模式切到无线遥控模式(0x8012)。失败不致命（相机可能已在遥控模式）。
++    func ensureWirelessControlMode() async {
++        guard !wirelessControlModeApplied else { return }
++        let remoteLow = UInt8(Self.nikonExposureProgramRemoteMode & 0xFF)
++        let remoteHigh = UInt8(Self.nikonExposureProgramRemoteMode >> 8)
++
++        if savedExposureProgramBytes == nil,
++           let current = await readNikonRawProperty(Self.nikonExposureProgramProperty),
++           !current.isEmpty {
++            savedExposureProgramBytes = current
++            if current.count >= 2, current[0] == remoteLow, current[1] == remoteHigh {
++                wirelessControlModeApplied = true
++                recordDiagnostic("曝光模式(0x500E)已在遥控档 0x8012，无需切换。")
++                return
++            }
++        }
++
++        do {
++            let result = try await transact(
++                operation: .setDevicePropValue,
++                parameters: [UInt32(Self.nikonExposureProgramProperty)],
++                payload: Data([remoteLow, remoteHigh])
++            )
++            if result.code == PTPResponseCode.ok.rawValue {
++                wirelessControlModeApplied = true
++                recordDiagnostic("曝光模式(0x500E)已切到无线遥控档 0x8012，等待机身落状态…")
++                try? await Task.sleep(nanoseconds: 300_000_000)
++            } else {
++                recordDiagnostic("切换曝光模式(0x500E=0x8012)返回 \(PTPNikonResponseCode.describe(result.code))，继续尝试起景。")
++            }
++        } catch {
++            recordDiagnostic("切换曝光模式(0x500E=0x8012)失败（继续尝试起景）：\(error.localizedDescription)")
++        }
++    }
++
++    /// 停流时把曝光程序模式恢复成起景前备份的原值。
++    func restoreExposureProgramModeIfNeeded() async {
++        guard wirelessControlModeApplied else { return }
++        wirelessControlModeApplied = false
++        guard let saved = savedExposureProgramBytes, !saved.isEmpty else { return }
++        savedExposureProgramBytes = nil
++        _ = try? await transact(
++            operation: .setDevicePropValue,
++            parameters: [UInt32(Self.nikonExposureProgramProperty)],
++            payload: saved
++        )
++        recordDiagnostic("已恢复曝光模式(0x500E)原值。")
++    }
++
 +    /// 想让取景帧率更高，最有效的是把相机单帧尺寸调小（JPEG 越小，同样带宽下帧数越多）。
 +    /// 这里读 Nikon 的 LiveViewImageSize 枚举，优先选最小档；机型不支持就静默跳过。
 +    func configureLiveViewForFrameRate() async {
 +        await enterRemoteControlMode()
++        await ensureWirelessControlMode()
 +
 +        guard
 +            let descriptor = try? await fetchDevicePropertyDescriptor(
@@ -8040,6 +8218,9 @@ index 0000000..b57b836
 +        if isLiveViewStreaming { return }
 +
 +        await enterRemoteControlMode()
++        // Z 系机身起实时取景前要先处于「无线遥控」曝光程序模式：先切 0x500E=0x8012
++        // （成功时函数内部已等 300ms 让机身落状态），停流时恢复原值。
++        await ensureWirelessControlMode()
 +        // 0x90C2(1) 之后给机身一点时间落状态，马上发 0x9201 容易吃到 0xA004。
 +        try? await Task.sleep(nanoseconds: 120_000_000)
 +
@@ -8057,7 +8238,8 @@ index 0000000..b57b836
 +            throw PTPIPError.liveViewStartFailed(
 +                step: "LiveViewProhibitCondition(0xD1A4)",
 +                code: nil,
-+                prohibit: prohibit
++                prohibit: prohibit,
++                detail: nil
 +            )
 +        }
 +
@@ -8073,7 +8255,8 @@ index 0000000..b57b836
 +                    throw PTPIPError.liveViewStartFailed(
 +                        step: "LiveViewProhibitCondition(0xD1A4)",
 +                        code: nil,
-+                        prohibit: prohibit
++                        prohibit: prohibit,
++                        detail: nil
 +                    )
 +                }
 +                if (prohibit & Self.liveViewProcessingMask) == 0 {
@@ -8085,7 +8268,8 @@ index 0000000..b57b836
 +                throw PTPIPError.liveViewStartFailed(
 +                    step: "LiveViewProhibitCondition(0xD1A4)",
 +                    code: nil,
-+                    prohibit: prohibit
++                    prohibit: prohibit,
++                    detail: nil
 +                )
 +            }
 +        }
@@ -8096,13 +8280,18 @@ index 0000000..b57b836
 +
 +        if !liveViewActive {
 +            var lastCode: UInt16?
++            var lastDetail: String?
 +            var reassertedHostMode = false
 +            for attempt in 1 ... 8 {
 +                let code = await operationResultCode(operation: .nikonStartLiveView)
 +                lastCode = code
++                lastDetail = code == nil ? lastOperationErrorDescription : nil
 +                if code == PTPResponseCode.ok.rawValue { break }
 +
-+                recordDiagnostic("StartLiveView 第 \(attempt) 次 → \(PTPNikonResponseCode.describe(code))")
++                recordDiagnostic(
++                    "StartLiveView 第 \(attempt) 次 → \(PTPNikonResponseCode.describe(code))"
++                        + (lastDetail.map { "（\($0)）" } ?? "")
++                )
 +
 +                if code == PTPResponseCode.deviceBusy.rawValue {
 +                    try? await Task.sleep(nanoseconds: 400_000_000)
@@ -8136,7 +8325,8 @@ index 0000000..b57b836
 +                throw PTPIPError.liveViewStartFailed(
 +                    step: "StartLiveView(0x9201)",
 +                    code: lastCode,
-+                    prohibit: prohibit
++                    prohibit: prohibit,
++                    detail: lastDetail
 +                )
 +            }
 +        }
@@ -8195,7 +8385,8 @@ index 0000000..b57b836
 +        throw PTPIPError.liveViewStartFailed(
 +            step: "取景首帧(0x9428/0x9203)",
 +            code: verifyCode,
-+            prohibit: prohibit
++            prohibit: prohibit,
++            detail: nil
 +        )
 +    }
 +
@@ -8229,21 +8420,26 @@ index 0000000..b57b836
 +    }
 +
 +    func stopNikonLiveView() async {
-+        guard isLiveViewStreaming || isRemoteCameraMode || isRemoteApplicationMode else { return }
++        let hasLiveViewOrMode = isLiveViewStreaming || isRemoteCameraMode || isRemoteApplicationMode
 +
-+        if isLiveViewStreaming || isRemoteCameraMode {
-+            _ = await operationResultCode(operation: .nikonEndLiveView)
-+        }
-+        isLiveViewStreaming = false
++        if hasLiveViewOrMode {
++            if isLiveViewStreaming || isRemoteCameraMode {
++                _ = await operationResultCode(operation: .nikonEndLiveView)
++            }
++            isLiveViewStreaming = false
 +
-+        if isRemoteCameraMode {
-+            _ = await operationResultCode(operation: .nikonChangeCameraMode, parameters: [0])
-+            isRemoteCameraMode = false
++            if isRemoteCameraMode {
++                _ = await operationResultCode(operation: .nikonChangeCameraMode, parameters: [0])
++                isRemoteCameraMode = false
++            }
++            if isRemoteApplicationMode {
++                _ = await operationResultCode(operation: .nikonChangeApplicationMode, parameters: [0])
++                isRemoteApplicationMode = false
++            }
 +        }
-+        if isRemoteApplicationMode {
-+            _ = await operationResultCode(operation: .nikonChangeApplicationMode, parameters: [0])
-+            isRemoteApplicationMode = false
-+        }
++
++        // 即使前面没起成功（只看景模式/曝光模式已改），也要把 0x500E 恢复回原值。
++        await restoreExposureProgramModeIfNeeded()
 +    }
 +
 +    /// 取一帧实时取景画面，返回裁剪后的 JPEG 数据。
@@ -8399,7 +8595,7 @@ index 0000000..b57b836
 +    }
 +}
 diff --git a/Services/PTPIPSession+Transfers.swift b/Services/PTPIPSession+Transfers.swift
-index 75d7a18..7430381 100644
+index 75d7a18..bd4c0b7 100644
 --- a/Services/PTPIPSession+Transfers.swift
 +++ b/Services/PTPIPSession+Transfers.swift
 @@ -22,12 +22,12 @@ extension PTPIPSession {
@@ -8467,7 +8663,13 @@ index 75d7a18..7430381 100644
              )
              var offset: UInt64 = 0
              var retryCount = 0
-@@ -348,7 +348,8 @@ extension PTPIPSession {
+@@ -343,12 +343,13 @@ extension PTPIPSession {
+         }
+ 
+         switch ptpError {
+-        case .timeout, .connectionClosed:
++        case .timeout, .connectionClosed, .transportFailure:
+             return true
          case .unexpectedResponse(let code):
              return code == PTPResponseCode.deviceBusy.rawValue ||
                  code == PTPResponseCode.incompleteTransfer.rawValue ||
@@ -8493,7 +8695,7 @@ index 75d7a18..7430381 100644
      }
  
 diff --git a/Services/PTPIPSession.swift b/Services/PTPIPSession.swift
-index 86f75dd..202213d 100644
+index 86f75dd..af83296 100644
 --- a/Services/PTPIPSession.swift
 +++ b/Services/PTPIPSession.swift
 @@ -1,10 +1,47 @@
@@ -8548,7 +8750,7 @@ index 86f75dd..202213d 100644
      static let maxChunkRetryCount = 5
      static let connectionRetryCount = 5
      static let connectionRetryDelayNanoseconds: UInt64 = 300_000_000
-@@ -24,18 +61,43 @@ actor PTPIPSession {
+@@ -24,18 +61,50 @@ actor PTPIPSession {
      var deviceInfo: PTPIPDeviceInfo?
      var downloadStrategy: DownloadStrategy = .fullObjectOnly
      var eventMonitorTask: Task<Void, Never>?
@@ -8576,6 +8778,13 @@ index 86f75dd..202213d 100644
 +    var nikonEventQueueFormat: Int?
 +    /// 最近一次命令事务成功的时间，供心跳判断链路是否空闲。
 +    var lastCommandActivityAt = Date()
++    /// 最近一次 `operationResultCode` 失败时的底层错误描述（超时 / 连接中断 / 事务号不匹配等），
++    /// 供上层把「无响应」背后的真实原因带进弹窗与诊断日志。
++    var lastOperationErrorDescription: String?
++    /// 起景前把曝光程序模式(0x500E)切到无线遥控模式(0x8012)时备份的原值；停流时按原样写回。
++    var savedExposureProgramBytes: Data?
++    /// 是否已经由本会话把 0x500E 切到 0x8012（用于决定停流时是否需要恢复）。
++    var wirelessControlModeApplied = false
 +    /// Z 系机型 0x500D 快门只读：确认后改用厂商属性 0xD100（打包分数）读写。
 +    var usesVendorShutterProperty = false
 +    /// 标准 0x500F 写入被拒后，改用厂商属性 0xD0B4 写 ISO、0xD0B5 回读。
@@ -8594,7 +8803,7 @@ index 86f75dd..202213d 100644
  
      func establishConnection() async throws -> PTPIPDeviceInfo {
 diff --git a/Services/PTPIPTCPConnection.swift b/Services/PTPIPTCPConnection.swift
-index b0ef88d..78bd176 100644
+index b0ef88d..80b86d5 100644
 --- a/Services/PTPIPTCPConnection.swift
 +++ b/Services/PTPIPTCPConnection.swift
 @@ -12,14 +12,23 @@ actor PTPIPTCPConnection {
@@ -8622,6 +8831,15 @@ index b0ef88d..78bd176 100644
          let connection = NWConnection(
              host: NWEndpoint.Host(host),
              port: NWEndpoint.Port(rawValue: port)!,
+@@ -66,7 +75,7 @@ actor PTPIPTCPConnection {
+         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+             connection.send(content: packet, completion: .contentProcessed { error in
+                 if let error {
+-                    continuation.resume(throwing: error)
++                    continuation.resume(throwing: PTPIPError.transportFailure("发送失败：\(error.localizedDescription)"))
+                 } else {
+                     continuation.resume(returning: ())
+                 }
 @@ -74,27 +83,47 @@ actor PTPIPTCPConnection {
          }
      }
@@ -8707,7 +8925,7 @@ index b0ef88d..78bd176 100644
              connection.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, isComplete, error in
                  if let error {
 -                    continuation.resume(throwing: error)
-+                    gate.resume(throwing: error)
++                    gate.resume(throwing: PTPIPError.transportFailure("读取失败：\(error.localizedDescription)"))
                  } else if let data, !data.isEmpty {
 -                    continuation.resume(returning: data)
 +                    gate.resume(returning: data)
