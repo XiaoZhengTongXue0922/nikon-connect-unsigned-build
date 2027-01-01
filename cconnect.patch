@@ -494,6 +494,19 @@ index 11f0022..a9b0fbe 100644
 -    UITabBar.appearance().unselectedItemTintColor = UIColor(AppTheme.inkMuted)
 -    #endif
 -}
+diff --git a/Domain/CameraAppError.swift b/Domain/CameraAppError.swift
+index 90ddd65..686ecd7 100644
+--- a/Domain/CameraAppError.swift
++++ b/Domain/CameraAppError.swift
+@@ -42,7 +42,7 @@ enum CameraAppError: LocalizedError, Sendable {
+         case .networkProbeFailed:
+             return "确认 iPhone 已连接到相机热点，并允许本地网络访问。"
+         case .unsupportedOperation:
+-            return "当前工程已经预留了协议层接口，下一步可以在这里接入 Nikon 真实传输实现。"
++            return nil
+         case .fileSystemFailure:
+             return "检查设备存储空间是否充足。"
+         case .photoLibraryAccessDenied:
 diff --git a/Domain/CameraConnectionConfig.swift b/Domain/CameraConnectionConfig.swift
 index e8fdcc2..0a28779 100644
 --- a/Domain/CameraConnectionConfig.swift
@@ -5682,10 +5695,10 @@ index 0000000..c63b013
 +}
 diff --git a/Services/CameraRemoteControlling.swift b/Services/CameraRemoteControlling.swift
 new file mode 100644
-index 0000000..5f0944d
+index 0000000..24276c7
 --- /dev/null
 +++ b/Services/CameraRemoteControlling.swift
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,231 @@
 +import Foundation
 +
 +/// 相机遥控能力的抽象，供遥控页面使用。
@@ -5850,8 +5863,11 @@ index 0000000..5f0944d
 +        do {
 +            try await ptpSession.startNikonLiveView()
 +        } catch {
++            let detail = error.localizedDescription
 +            throw CameraAppError.unsupportedOperation(
-+                "无法开启实时取景：\(error.localizedDescription)。可在相机上把取景模式切到屏幕取景后重试。"
++                "\(detail)\n"
++                    + "请确认：相机模式拨盘在 P/A/S/M、屏幕没有停在回放或菜单、存储卡已插好、"
++                    + "且相机「连接到智能设备」处于等待/已连接状态；如果相机刚拍完照，等 2～3 秒再点一次「开启实时取景」。"
 +            )
 +        }
 +    }
@@ -6446,10 +6462,10 @@ index 0000000..bd79baa
 +    }
 +}
 diff --git a/Services/PTPIPPrimitives.swift b/Services/PTPIPPrimitives.swift
-index a75e984..4194f78 100644
+index a75e984..b27dead 100644
 --- a/Services/PTPIPPrimitives.swift
 +++ b/Services/PTPIPPrimitives.swift
-@@ -36,6 +36,73 @@ enum PTPOperationCode: UInt16, Sendable {
+@@ -36,6 +36,152 @@ enum PTPOperationCode: UInt16, Sendable {
      case getThumb = 0x100A
      case getPartialObject = 0x101B
      case getObjectsMetaData = 0x9434
@@ -6497,9 +6513,88 @@ index a75e984..4194f78 100644
 +
 +/// Nikon 私有响应码（libgphoto2 `ptp.h` / NikonLink 实测）。
 +enum PTPNikonResponseCode {
++    /// 0xA003：ChangeCameraMode 没能按请求切换（部分机型/状态下即使已经在目标模式也会回这个）。
++    static let changeCameraModeFailed: UInt16 = 0xA003
++    /// 0xA004：当前状态不允许该操作（例如主机还没接管时发 StartLiveView）。
 +    static let invalidStatus: UInt16 = 0xA004
 +    /// 0xA00B：当前不在实时取景状态。
 +    static let notLiveView: UInt16 = 0xA00B
++    static let bulbReleaseBusy: UInt16 = 0xA200
++    static let silentReleaseBusy: UInt16 = 0xA201
++    static let movieFrameReleaseBusy: UInt16 = 0xA202
++    static let waitingSecondRelease: UInt16 = 0xA207
++
++    /// DeviceReady(0x90C8) 的「还没就绪，继续等」响应：忙、遥控释放/拍摄处理中。
++    static func isBusyLike(_ code: UInt16?) -> Bool {
++        guard let code else { return false }
++        return code == PTPResponseCode.deviceBusy.rawValue
++            || code == bulbReleaseBusy
++            || code == silentReleaseBusy
++            || code == movieFrameReleaseBusy
++            || code == waitingSecondRelease
++    }
++
++    /// 把响应码翻成「0xXXXX 名称」，用于弹窗与诊断日志。
++    static func describe(_ code: UInt16?) -> String {
++        guard let code else { return "无响应（传输失败或超时）" }
++        switch code {
++        case PTPResponseCode.ok.rawValue: return "0x2001 OK"
++        case PTPResponseCode.generalError.rawValue: return "0x2002 GeneralError"
++        case PTPResponseCode.sessionNotOpen.rawValue: return "0x2003 SessionNotOpen"
++        case PTPResponseCode.operationNotSupported.rawValue: return "0x2005 OperationNotSupported"
++        case PTPResponseCode.parameterNotSupported.rawValue: return "0x2006 ParameterNotSupported"
++        case PTPResponseCode.devicePropNotSupported.rawValue: return "0x200A DevicePropNotSupported"
++        case PTPResponseCode.accessDenied.rawValue: return "0x200F AccessDenied"
++        case PTPResponseCode.deviceBusy.rawValue: return "0x2019 DeviceBusy"
++        case PTPResponseCode.invalidDevicePropValue.rawValue: return "0x201C InvalidDevicePropValue"
++        case PTPResponseCode.invalidParameter.rawValue: return "0x201D InvalidParameter"
++        case changeCameraModeFailed: return "0xA003 ChangeCameraModeFailed"
++        case invalidStatus: return "0xA004 InvalidStatus"
++        case 0xA005: return "0xA005 SetPropertyNotSupported"
++        case notLiveView: return "0xA00B NotLiveView"
++        case bulbReleaseBusy: return "0xA200 BulbReleaseBusy"
++        case silentReleaseBusy: return "0xA201 SilentReleaseBusy"
++        case movieFrameReleaseBusy: return "0xA202 MovieFrameReleaseBusy"
++        case waitingSecondRelease: return "0xA207 Waiting2ndRelease"
++        default: return "0x" + String(code, radix: 16).uppercased()
++        }
++    }
++
++    /// 0xD1A4 LiveViewProhibitCondition 位图 → 可读原因（位定义见 libgphoto2 / SnapBridge 反编译）。
++    static func describeLiveViewProhibit(_ condition: UInt32) -> String {
++        if condition == 0 { return "0x00000000（无禁止条件）" }
++        let bits: [(UInt32, String)] = [
++            (1 << 2, "操作顺序错误"),
++            (1 << 4, "快门按钮被完全按下"),
++            (1 << 5, "最小光圈锁定警告"),
++            (1 << 8, "电量不足"),
++            (1 << 9, "TTL 测光错误"),
++            (1 << 12, "SDRAM 中还有未取回的图像"),
++            (1 << 14, "记录目标卡未插卡或写保护"),
++            (1 << 15, "正在处理拍摄"),
++            (1 << 17, "机身温度过高"),
++            (1 << 18, "存储卡写保护"),
++            (1 << 19, "存储卡错误"),
++            (1 << 20, "存储卡未格式化"),
++            (1 << 21, "Bulb 警告"),
++            (1 << 22, "反光板已升起"),
++            (1 << 24, "镜头正在收回"),
++            (1 << 28, "镜头/转接环状态异常"),
++            (1 << 31, "曝光模式不是 P/A/S/M")
++        ]
++        var reasons: [String] = []
++        var known: UInt32 = 0
++        for (mask, text) in bits where condition & mask != 0 {
++            reasons.append(text)
++            known |= mask
++        }
++        let unknown = condition & ~known
++        if unknown != 0 {
++            reasons.append("未知位 0x" + String(unknown, radix: 16).uppercased())
++        }
++        let hex = "0x" + String(format: "%08X", condition)
++        return hex + "（" + reasons.joined(separator: "、") + "）"
++    }
 +}
 +
 +/// 相机通过事件通道上报的一条事件。
@@ -6523,8 +6618,12 @@ index a75e984..4194f78 100644
  }
  
  enum PTPResponseCode: UInt16, Sendable {
-@@ -115,7 +182,9 @@ enum PTPIPError: LocalizedError, Sendable {
+@@ -113,9 +259,13 @@ enum PTPIPError: LocalizedError, Sendable {
+     case invalidProtocolVersion(UInt32)
+     case invalidTransaction(expected: UInt32, actual: UInt32)
      case unexpectedResponse(code: UInt16)
++    /// 实时取景启动失败：记录卡在哪一步、相机返回了什么码、0xD1A4 禁止条件是什么。
++    case liveViewStartFailed(step: String, code: UInt16?, prohibit: UInt32)
      case malformedPayload(String)
      case sessionUnavailable
 +    case initRejected(String)
@@ -6533,7 +6632,26 @@ index a75e984..4194f78 100644
  
      var errorDescription: String? {
          switch self {
-@@ -138,15 +207,23 @@ enum PTPIPError: LocalizedError, Sendable {
+@@ -133,20 +283,41 @@ enum PTPIPError: LocalizedError, Sendable {
+         case .invalidTransaction(let expected, let actual):
+             return "PTP 事务号不匹配。期望 \(expected)，实际 \(actual)。"
+         case .unexpectedResponse(let code):
+-            return "相机返回了错误响应：0x\(String(code, radix: 16))。"
++            return "相机返回了错误响应：\(PTPNikonResponseCode.describe(code))。"
++        case .liveViewStartFailed(let step, let code, let prohibit):
++            var text = "无法开启实时取景：\(step) 返回 \(PTPNikonResponseCode.describe(code))"
++            if prohibit != 0 {
++                text += "；相机报告的取景禁止条件 0xD1A4 = \(PTPNikonResponseCode.describeLiveViewProhibit(prohibit))"
++            }
++            if let code {
++                if code == PTPNikonResponseCode.invalidStatus {
++                    text += "。相机当前不允许接管取景（常见：机身停在回放/菜单界面、刚拍完正在写卡、曝光模式不在 P/A/S/M，或主机控制模式没接管成功）"
++                } else if PTPNikonResponseCode.isBusyLike(code) {
++                    text += "。相机一直处于忙状态（可能正在写卡、降噪或处理上一张照片），请稍等几秒再试"
++                }
++            }
++            return text + "。"
+         case .malformedPayload(let detail):
              return "相机返回的数据格式无法解析：\(detail)"
          case .sessionUnavailable:
              return "PTP/IP 会话尚未建立。"
@@ -6558,7 +6676,7 @@ index a75e984..4194f78 100644
  }
  
  struct PTPDataReader {
-@@ -298,6 +375,38 @@ extension PTPIPBinary {
+@@ -298,6 +469,38 @@ extension PTPIPBinary {
          encodePacket(type: .probeResponse, payload: Data())
      }
  
@@ -6598,7 +6716,7 @@ index a75e984..4194f78 100644
          operation: PTPOperationCode,
          transactionID: UInt32,
 diff --git a/Services/PTPIPSession+Lifecycle.swift b/Services/PTPIPSession+Lifecycle.swift
-index 8524ba9..7aa4f80 100644
+index 8524ba9..d3b028e 100644
 --- a/Services/PTPIPSession+Lifecycle.swift
 +++ b/Services/PTPIPSession+Lifecycle.swift
 @@ -1,9 +1,23 @@
@@ -6625,13 +6743,14 @@ index 8524ba9..7aa4f80 100644
              do {
                  _ = try await requestResponseOnly(
                      operation: .closeSession,
-@@ -31,6 +45,17 @@ extension PTPIPSession {
+@@ -31,6 +45,18 @@ extension PTPIPSession {
          responderFriendlyName = "Nikon 相机"
          nextTransactionID = 1
          isOpen = false
 +        isLiveViewStreaming = false
 +        isRemoteApplicationMode = false
 +        isRemoteCameraMode = false
++        nikonApplicationModeUnsupported = false
 +        liveViewImageExSupported = nil
 +        nikonEventQueueFormat = nil
 +        usesVendorShutterProperty = false
@@ -6643,7 +6762,7 @@ index 8524ba9..7aa4f80 100644
      }
  
      func openSessionSequence(reason: String) async throws -> PTPIPDeviceInfo {
-@@ -40,40 +65,70 @@ extension PTPIPSession {
+@@ -40,40 +66,70 @@ extension PTPIPSession {
          resetSessionState()
  
          do {
@@ -6739,7 +6858,7 @@ index 8524ba9..7aa4f80 100644
  
              let eventAck = try await eventConnection.receivePacket()
              switch eventAck.type {
-@@ -85,9 +140,30 @@ extension PTPIPSession {
+@@ -85,9 +141,30 @@ extension PTPIPSession {
                  throw PTPIPError.unexpectedPacket(expected: [.initEventAck, .initFail], actual: eventAck.type)
              }
  
@@ -6771,7 +6890,7 @@ index 8524ba9..7aa4f80 100644
                  parameters: []
              )
              let deviceInfo = try parseDeviceInfo(rawDeviceInfo)
-@@ -101,14 +177,7 @@ extension PTPIPSession {
+@@ -101,14 +178,7 @@ extension PTPIPSession {
                  recordDiagnostic("设备信息: \(deviceName)")
              }
  
@@ -6787,7 +6906,7 @@ index 8524ba9..7aa4f80 100644
              isOpen = true
              startBackgroundTasksIfNeeded()
              return deviceInfo
-@@ -120,11 +189,58 @@ extension PTPIPSession {
+@@ -120,11 +190,58 @@ extension PTPIPSession {
          }
      }
  
@@ -6847,7 +6966,7 @@ index 8524ba9..7aa4f80 100644
                  if attempt > 1 {
                      recordDiagnostic("\(label) 在第 \(attempt) 次尝试后连接成功。")
                  }
-@@ -394,11 +510,21 @@ extension PTPIPSession {
+@@ -394,11 +511,21 @@ extension PTPIPSession {
          eventMonitorTask = Task { [weak self] in
              await self?.runEventMonitorLoop()
          }
@@ -6869,7 +6988,7 @@ index 8524ba9..7aa4f80 100644
          probeTask?.cancel()
          probeTask = nil
      }
-@@ -406,12 +532,12 @@ extension PTPIPSession {
+@@ -406,12 +533,12 @@ extension PTPIPSession {
      func runEventMonitorLoop() async {
          while !Task.isCancelled {
              do {
@@ -6886,7 +7005,7 @@ index 8524ba9..7aa4f80 100644
                  if Task.isCancelled {
                      return
                  }
-@@ -440,7 +566,12 @@ extension PTPIPSession {
+@@ -440,7 +567,12 @@ extension PTPIPSession {
              latestAcknowledgedProbeSequence = latestSentProbeSequence
  
          case .event:
@@ -6900,7 +7019,7 @@ index 8524ba9..7aa4f80 100644
  
          default:
              recordDiagnostic("事件通道收到未处理包：\(packet.type)")
-@@ -454,7 +585,7 @@ extension PTPIPSession {
+@@ -454,7 +586,7 @@ extension PTPIPSession {
          )
      }
  
@@ -6909,7 +7028,7 @@ index 8524ba9..7aa4f80 100644
          _ operation: () async throws -> T
      ) async throws -> T {
          await acquireCommandChannelAccess()
-@@ -498,16 +629,48 @@ extension PTPIPSession {
+@@ -498,16 +630,48 @@ extension PTPIPSession {
          AppLogger.transport.info("\(message, privacy: .public)")
      }
  
@@ -6968,10 +7087,10 @@ index 8524ba9..7aa4f80 100644
  }
 diff --git a/Services/PTPIPSession+RemoteControl.swift b/Services/PTPIPSession+RemoteControl.swift
 new file mode 100644
-index 0000000..0c772f5
+index 0000000..b57b836
 --- /dev/null
 +++ b/Services/PTPIPSession+RemoteControl.swift
-@@ -0,0 +1,1087 @@
+@@ -0,0 +1,1307 @@
 +import Foundation
 +
 +extension PTPIPSession {
@@ -7348,27 +7467,59 @@ index 0000000..0c772f5
 +
 +    // MARK: - 遥控模式（主机接管）
 +
-+    /// 进入主机控制模式：0x9435(1) 打开参数写入/遥控的「写入门」，0x90C2(1) 接管取景。
-+    /// 没有这两个前置步骤时，属性写入经常回 OK 但相机不生效，实时取景也只能拿到旧帧或直接断流。
++    /// 进入主机控制模式：
++    /// - 0x9435(1) ChangeApplicationMode：打开参数写入/遥控的「写入门」；
++    /// - 0x90C2(1) ChangeCameraMode：把取景/机身控制交给主机。
++    ///
++    /// Z 6II 实测 0x9435(1) 是「假钥匙」——回了 OK 但起景时 0x9201 仍回 0xA004，
++    /// 真正解锁的是 0x90C2(1)。另外 0x2019 DeviceBusy 不能当成功：忙的时候命令并没有落地，
++    /// 必须重发到回 OK，否则后面所有取景/对焦/参数写入都会被相机拒绝。
 +    func enterRemoteControlMode() async {
-+        if !isRemoteApplicationMode {
-+            let code = await operationResultCode(operation: .nikonChangeApplicationMode, parameters: [1])
-+            if code == PTPResponseCode.ok.rawValue || code == PTPResponseCode.deviceBusy.rawValue {
++        if !isRemoteApplicationMode, !nikonApplicationModeUnsupported {
++            let code = await retryNikonModeCommand(
++                operation: .nikonChangeApplicationMode,
++                parameter: 1,
++                attempts: 3
++            )
++            if code == PTPResponseCode.ok.rawValue {
 +                isRemoteApplicationMode = true
-+                recordDiagnostic("已进入主机控制模式（ChangeApplicationMode=1）。")
-+            } else {
-+                recordDiagnostic("ChangeApplicationMode(1) 返回 0x\(String(code ?? 0, radix: 16))，继续尝试。")
++            } else if code == PTPResponseCode.operationNotSupported.rawValue {
++                nikonApplicationModeUnsupported = true
 +            }
++            recordDiagnostic("ChangeApplicationMode(1) → \(PTPNikonResponseCode.describe(code))")
 +        }
 +        if !isRemoteCameraMode {
-+            let code = await operationResultCode(operation: .nikonChangeCameraMode, parameters: [1])
-+            if code == PTPResponseCode.ok.rawValue || code == PTPResponseCode.deviceBusy.rawValue {
++            let code = await retryNikonModeCommand(
++                operation: .nikonChangeCameraMode,
++                parameter: 1,
++                attempts: 5
++            )
++            // 0xA003 表示机身没能切换；但有些机型本来就在目标模式也会回这个，交给后续 0x9201 判定。
++            if code == PTPResponseCode.ok.rawValue || code == PTPNikonResponseCode.changeCameraModeFailed {
 +                isRemoteCameraMode = true
-+                recordDiagnostic("已接管取景模式（ChangeCameraMode=1）。")
-+            } else {
-+                recordDiagnostic("ChangeCameraMode(1) 返回 0x\(String(code ?? 0, radix: 16))，继续尝试。")
 +            }
++            recordDiagnostic("ChangeCameraMode(1) → \(PTPNikonResponseCode.describe(code))")
 +        }
++    }
++
++    /// 发送模式切换命令，DeviceBusy 时退避重发；其它响应立即返回。
++    private func retryNikonModeCommand(
++        operation: PTPOperationCode,
++        parameter: UInt32,
++        attempts: Int
++    ) async -> UInt16? {
++        var lastCode: UInt16?
++        for attempt in 1 ... attempts {
++            let code = await operationResultCode(operation: operation, parameters: [parameter])
++            lastCode = code
++            if code == PTPResponseCode.ok.rawValue { return code }
++            if code == PTPResponseCode.deviceBusy.rawValue {
++                try? await Task.sleep(nanoseconds: UInt64(attempt) * 150_000_000)
++                continue
++            }
++            return code
++        }
++        return lastCode
 +    }
 +
 +    // MARK: - 设备属性
@@ -7837,55 +7988,243 @@ index 0000000..0c772f5
 +        return discovery.handles.max()
 +    }
 +
++    /// 0xD1A4 位图里「只是临时占用」的位：bit31（曝光模式不是 P/A/S/M，部分机身一直挂着）
++    /// 和 bit15（正在处理拍摄，可以等）。其余位出现时相机一定会拒绝起景。
++    static let liveViewProcessingMask: UInt32 = 1 << 15
++    static let liveViewTempMask: UInt32 = (1 << 31) | (1 << 15)
++
++    nonisolated static func liveViewBlockingMask(_ condition: UInt32) -> UInt32 {
++        condition & ~liveViewTempMask
++    }
++
++    /// 读一个 Nikon 厂商属性的原始字节；不支持或失败返回 nil。
++    private func readNikonRawProperty(_ code: UInt16) async -> Data? {
++        guard let result = try? await transact(
++            operation: .getDevicePropValue,
++            parameters: [UInt32(code)]
++        ),
++        result.code == PTPResponseCode.ok.rawValue,
++        !result.data.isEmpty else {
++            return nil
++        }
++        return result.data
++    }
++
++    /// 0xD1A4 LiveViewProhibitCondition（u32 位图；部分固件按 u8 返回也兼容）。
++    func readNikonLiveViewProhibitCondition() async -> UInt32? {
++        guard let data = await readNikonRawProperty(0xD1A4) else { return nil }
++        var reader = PTPDataReader(data: data)
++        if data.count >= 4, let value = try? reader.readUInt32() { return value }
++        if let value = try? reader.readUInt8() { return UInt32(value) }
++        return nil
++    }
++
++    /// 0xD1A2 LiveViewStatus（u8）：1 = 相机已在实时取景。
++    func readNikonLiveViewStatus() async -> UInt8? {
++        guard let data = await readNikonRawProperty(0xD1A2) else { return nil }
++        var reader = PTPDataReader(data: data)
++        return try? reader.readUInt8()
++    }
++
++    /// 启动实时取景（Z 6II / Z 系 Wi‑Fi 实测流程）：
++    /// 1. 0x9435(1) 开写入门；0x90C2(1) 才是把取景真正交给主机的「钥匙」；
++    /// 2. 读 0xD1A4 LiveViewProhibitCondition，先排除机身侧禁止条件；
++    /// 3. 读 0xD1A2 LiveViewStatus，相机已在取景就不重复发 0x9201；
++    /// 4. 0x9201 StartLiveView：0x2019 忙就重试；0xA004 说明主机模式没接管成功，重新接管一次再试；
++    /// 5. 轮询 0x90C8 DeviceReady（0x2019 / 0xA200 / 0xA201 / 0xA202 / 0xA207 都算「还没好」）；
++    /// 6. 拉一帧 0x9428（不支持回退 0x9203）验活——0x9201 回 OK 也可能是假成功。
++    ///
++    /// 不再写 0xD1A6（LiveViewSelector）：Z 6II 上它是只读属性，默认就是 0（静态照片取景），
++    /// 写入只会多一次被拒的 Data-Out 事务。
 +    func startNikonLiveView() async throws {
 +        if isLiveViewStreaming { return }
 +
 +        await enterRemoteControlMode()
++        // 0x90C2(1) 之后给机身一点时间落状态，马上发 0x9201 容易吃到 0xA004。
++        try? await Task.sleep(nanoseconds: 120_000_000)
 +
-+        // LiveViewSelector (0xD1A6) = 0：静态照片取景（不是视频取景）。
-+        _ = try? await transact(
-+            operation: .setDevicePropValue,
-+            parameters: [0xD1A6],
-+            payload: Data([0])
-+        )
++        // 1) 禁止条件
++        var prohibit = await readNikonLiveViewProhibitCondition() ?? 0
++        recordDiagnostic("LiveViewProhibitCondition(0xD1A4) = \(PTPNikonResponseCode.describeLiveViewProhibit(prohibit))")
++        if let remoteData = await readNikonRawProperty(0xD0BD), remoteData.count >= 4 {
++            var reader = PTPDataReader(data: remoteData)
++            if let value = try? reader.readUInt32() {
++                recordDiagnostic("RemoteCaptureProhibitionCondition(0xD0BD) = 0x\(String(format: "%08X", value))")
++            }
++        }
 +
-+        await waitUntilDeviceReady(timeout: 1.2)
++        if Self.liveViewBlockingMask(prohibit) != 0 {
++            throw PTPIPError.liveViewStartFailed(
++                step: "LiveViewProhibitCondition(0xD1A4)",
++                code: nil,
++                prohibit: prohibit
++            )
++        }
 +
-+        var attempts = 0
-+        var didReset = false
++        if (prohibit & Self.liveViewProcessingMask) != 0 {
++            // 相机正在处理拍摄（写卡/降噪）：最多等 2.5 秒再看一次。
++            recordDiagnostic("相机正在处理拍摄（0xD1A4 bit15），等待后再起景…")
++            var cleared = false
++            let deadline = Date().addingTimeInterval(2.5)
++            while Date() < deadline {
++                try? await Task.sleep(nanoseconds: 250_000_000)
++                prohibit = await readNikonLiveViewProhibitCondition() ?? prohibit
++                if Self.liveViewBlockingMask(prohibit) != 0 {
++                    throw PTPIPError.liveViewStartFailed(
++                        step: "LiveViewProhibitCondition(0xD1A4)",
++                        code: nil,
++                        prohibit: prohibit
++                    )
++                }
++                if (prohibit & Self.liveViewProcessingMask) == 0 {
++                    cleared = true
++                    break
++                }
++            }
++            guard cleared else {
++                throw PTPIPError.liveViewStartFailed(
++                    step: "LiveViewProhibitCondition(0xD1A4)",
++                    code: nil,
++                    prohibit: prohibit
++                )
++            }
++        }
 +
-+        while true {
-+            let code = await operationResultCode(operation: .nikonStartLiveView)
++        // 2) 已在取景就不重复发 0x9201（重复发常被回 0xA004）
++        let liveViewActive = (await readNikonLiveViewStatus()) == 1
++        recordDiagnostic("LiveViewStatus(0xD1A2) = \(liveViewActive ? "1（已在取景，跳过 StartLiveView）" : "0（未取景）")")
 +
-+            if code == PTPResponseCode.ok.rawValue || code == PTPResponseCode.deviceBusy.rawValue {
++        if !liveViewActive {
++            var lastCode: UInt16?
++            var reassertedHostMode = false
++            for attempt in 1 ... 8 {
++                let code = await operationResultCode(operation: .nikonStartLiveView)
++                lastCode = code
++                if code == PTPResponseCode.ok.rawValue { break }
++
++                recordDiagnostic("StartLiveView 第 \(attempt) 次 → \(PTPNikonResponseCode.describe(code))")
++
++                if code == PTPResponseCode.deviceBusy.rawValue {
++                    try? await Task.sleep(nanoseconds: 400_000_000)
++                    continue
++                }
++
++                if code == PTPNikonResponseCode.invalidStatus {
++                    // 0xA004：主机控制模式没接管成功（或被机身收回）。重新发 0x90C2(1) 再试。
++                    if !reassertedHostMode {
++                        reassertedHostMode = true
++                        isRemoteCameraMode = false
++                        isRemoteApplicationMode = false
++                        nikonApplicationModeUnsupported = false
++                        await enterRemoteControlMode()
++                        try? await Task.sleep(nanoseconds: 200_000_000)
++                    } else {
++                        try? await Task.sleep(nanoseconds: 300_000_000)
++                    }
++                    continue
++                }
++
++                if code == nil || code == PTPResponseCode.operationNotSupported.rawValue
++                    || code == PTPNikonResponseCode.notLiveView {
++                    break
++                }
++
++                try? await Task.sleep(nanoseconds: 300_000_000)
++            }
++
++            guard lastCode == PTPResponseCode.ok.rawValue else {
++                throw PTPIPError.liveViewStartFailed(
++                    step: "StartLiveView(0x9201)",
++                    code: lastCode,
++                    prohibit: prohibit
++                )
++            }
++        }
++
++        // 3) 等机身就绪
++        let readyDeadline = Date().addingTimeInterval(3.0)
++        var ready = false
++        var readyCode: UInt16?
++        while Date() < readyDeadline {
++            if Task.isCancelled { break }
++            if let code = await operationResultCode(operation: .nikonDeviceReady) {
++                readyCode = code
++                if code == PTPResponseCode.ok.rawValue {
++                    ready = true
++                    break
++                }
++                if !PTPNikonResponseCode.isBusyLike(code) {
++                    break
++                }
++            }
++            try? await Task.sleep(nanoseconds: 100_000_000)
++        }
++        recordDiagnostic("DeviceReady(0x90C8) 就绪=\(ready ? "是" : "否")，最近响应 \(PTPNikonResponseCode.describe(readyCode))")
++
++        // 4) 拉一帧验活
++        var verifyCode: UInt16?
++        var didResendStart = false
++        let verifyDeadline = Date().addingTimeInterval(4.5)
++        while Date() < verifyDeadline {
++            if Task.isCancelled { break }
++            let probe = await probeLiveViewFrame()
++            verifyCode = probe.code
++
++            if probe.code == PTPResponseCode.ok.rawValue, probe.hasJPEG {
 +                isLiveViewStreaming = true
++                recordDiagnostic("实时取景已就绪（首帧 JPEG \(probe.byteCount) 字节）。")
++                return
++            }
++
++            if probe.code == PTPNikonResponseCode.notLiveView {
++                // 0x9201 回 OK 但相机其实没进取景（假成功）：补发一次 StartLiveView。
++                if !didResendStart {
++                    didResendStart = true
++                    isLiveViewStreaming = false
++                    let retryCode = await operationResultCode(operation: .nikonStartLiveView)
++                    recordDiagnostic("首帧回 NotLiveView，补发 StartLiveView → \(PTPNikonResponseCode.describe(retryCode))")
++                    _ = await operationResultCode(operation: .nikonDeviceReady)
++                }
++            } else if probe.code == PTPResponseCode.operationNotSupported.rawValue {
 +                break
 +            }
 +
-+            attempts += 1
-+            recordDiagnostic("StartLiveView 尝试 \(attempts) 返回 0x\(String(code ?? 0, radix: 16))")
-+
-+            if !didReset, attempts >= 2 {
-+                // 相机可能停在「上一次取景没关干净」的状态：先结束一次再重开。
-+                didReset = true
-+                _ = await operationResultCode(operation: .nikonEndLiveView)
-+                try? await Task.sleep(nanoseconds: 400_000_000)
-+                continue
-+            }
-+
-+            if attempts >= 6 {
-+                throw PTPIPError.unexpectedResponse(code: code ?? PTPResponseCode.generalError.rawValue)
-+            }
-+
-+            try await Task.sleep(nanoseconds: 250_000_000)
++            try? await Task.sleep(nanoseconds: 150_000_000)
 +        }
 +
-+        // 等机身把取景器切到主机输出（最多 2 秒）；超时也不报错，帧循环会继续等。
-+        let readyDeadline = Date().addingTimeInterval(2.0)
-+        while Date() < readyDeadline {
-+            let code = await operationResultCode(operation: .nikonDeviceReady)
-+            if code == PTPResponseCode.ok.rawValue { break }
-+            try? await Task.sleep(nanoseconds: 120_000_000)
++        throw PTPIPError.liveViewStartFailed(
++            step: "取景首帧(0x9428/0x9203)",
++            code: verifyCode,
++            prohibit: prohibit
++        )
++    }
++
++    /// 取一帧用于验证取景是否真的起来了：不修改 `isLiveViewStreaming`，也不会重入 StartLiveView。
++    private func probeLiveViewFrame() async -> (code: UInt16, hasJPEG: Bool, byteCount: Int) {
++        var operation: PTPOperationCode = liveViewImageExSupported == false
++            ? .nikonGetLiveViewImage
++            : .nikonGetLiveViewImageEx
++        do {
++            var result = try await transact(operation: operation, parameters: [])
++            if operation == .nikonGetLiveViewImageEx,
++               Self.isUnsupportedOperationCode(result.code) {
++                liveViewImageExSupported = false
++                operation = .nikonGetLiveViewImage
++                result = try await transact(operation: operation, parameters: [])
++            } else if operation == .nikonGetLiveViewImageEx,
++                      result.code == PTPResponseCode.ok.rawValue {
++                liveViewImageExSupported = true
++            }
++
++            if result.code == PTPResponseCode.ok.rawValue,
++               let jpeg = Self.extractJPEG(from: result.data),
++               jpeg.count > 4 {
++                return (result.code, true, jpeg.count)
++            }
++            return (result.code, false, result.data.count)
++        } catch {
++            recordDiagnostic("取景帧探测失败：\(error.localizedDescription)")
++            return (PTPResponseCode.generalError.rawValue, false, 0)
 +        }
 +    }
 +
@@ -8154,7 +8493,7 @@ index 75d7a18..7430381 100644
      }
  
 diff --git a/Services/PTPIPSession.swift b/Services/PTPIPSession.swift
-index 86f75dd..f56fa7f 100644
+index 86f75dd..202213d 100644
 --- a/Services/PTPIPSession.swift
 +++ b/Services/PTPIPSession.swift
 @@ -1,10 +1,47 @@
@@ -8209,7 +8548,7 @@ index 86f75dd..f56fa7f 100644
      static let maxChunkRetryCount = 5
      static let connectionRetryCount = 5
      static let connectionRetryDelayNanoseconds: UInt64 = 300_000_000
-@@ -24,18 +61,41 @@ actor PTPIPSession {
+@@ -24,18 +61,43 @@ actor PTPIPSession {
      var deviceInfo: PTPIPDeviceInfo?
      var downloadStrategy: DownloadStrategy = .fullObjectOnly
      var eventMonitorTask: Task<Void, Never>?
@@ -8227,6 +8566,8 @@ index 86f75dd..f56fa7f 100644
 +    var isLiveViewStreaming = false
 +    /// 是否已通过 0x9435(1) 进入主机控制的应用模式（遥控写参数的前置条件）。
 +    var isRemoteApplicationMode = false
++    /// 机身不支持 0x9435（老机型）：确认一次后不再重复发送。
++    var nikonApplicationModeUnsupported = false
 +    /// 是否已通过 0x90C2(1) 接管实时取景。
 +    var isRemoteCameraMode = false
 +    /// 0x9428（Z 系列取帧）是否可用；nil = 尚未探测，false = 回退到 0x9203。
