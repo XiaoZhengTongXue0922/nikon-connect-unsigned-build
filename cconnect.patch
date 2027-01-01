@@ -4323,10 +4323,10 @@ index 0000000..d7802c3
 +
 diff --git a/Features/RemoteControl/RemoteControlViewModel.swift b/Features/RemoteControl/RemoteControlViewModel.swift
 new file mode 100644
-index 0000000..0c65ef0
+index 0000000..185156f
 --- /dev/null
 +++ b/Features/RemoteControl/RemoteControlViewModel.swift
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,633 @@
 +import Foundation
 +import SwiftUI
 +#if canImport(UIKit)
@@ -4445,7 +4445,11 @@ index 0000000..0c65ef0
 +    }
 +
 +    /// 已连接就自动尝试开启实时取景（用户可以关掉这个开关）。
++    /// 延迟几秒再启动：连接刚建立时相册还在读首批照片/缩略图，
++    /// 接管太早会与批量下载撞车（相机进遥控模式后直接掐断 PTP/IP 连接）。
 +    func autoStartLiveViewIfNeeded() async {
++        guard autoStartLiveView, isConnected, !isLiveViewActive, remoteTransport != nil else { return }
++        try? await Task.sleep(nanoseconds: 3_000_000_000)
 +        guard autoStartLiveView, isConnected, !isLiveViewActive, remoteTransport != nil else { return }
 +        await startLiveView()
 +    }
@@ -8777,7 +8781,7 @@ index 75d7a18..bd4c0b7 100644
      }
  
 diff --git a/Services/PTPIPSession.swift b/Services/PTPIPSession.swift
-index 86f75dd..ff6bdac 100644
+index 86f75dd..956a4e5 100644
 --- a/Services/PTPIPSession.swift
 +++ b/Services/PTPIPSession.swift
 @@ -1,10 +1,47 @@
@@ -8832,7 +8836,7 @@ index 86f75dd..ff6bdac 100644
      static let maxChunkRetryCount = 5
      static let connectionRetryCount = 5
      static let connectionRetryDelayNanoseconds: UInt64 = 300_000_000
-@@ -24,18 +61,55 @@ actor PTPIPSession {
+@@ -24,39 +61,104 @@ actor PTPIPSession {
      var deviceInfo: PTPIPDeviceInfo?
      var downloadStrategy: DownloadStrategy = .fullObjectOnly
      var eventMonitorTask: Task<Void, Never>?
@@ -8889,7 +8893,21 @@ index 86f75dd..ff6bdac 100644
      }
  
      func establishConnection() async throws -> PTPIPDeviceInfo {
-@@ -47,16 +121,36 @@ actor PTPIPSession {
+-        recordDiagnostic("准备连接 \(host):\(port) ...")
+-        return try await openSessionSequence(reason: "初始连接")
++        recordDiagnostic("准备连接 \(host):\(port) ... [build cconnect-20270101-mutex]")
++        do {
++            return try await openSessionSequence(reason: "初始连接")
++        } catch {
++            // 相机把上一次连接掐断后需要几秒才释放单连接槽位；这时立刻重连会被
++            // 接受 SYN 后又关闭。等一下再完整重试一次握手。
++            recordDiagnostic("首次握手失败（\(error.localizedDescription)），等待 4 秒让相机释放旧连接后自动重试一次。")
++            try? await Task.sleep(nanoseconds: 4_000_000_000)
++            return try await openSessionSequence(reason: "断连后重试")
++        }
+     }
+ 
+     func close() async {
          await closeSessionTransport()
      }
  
@@ -8929,7 +8947,7 @@ index 86f75dd..ff6bdac 100644
              handle: handle,
              suggestedFileName: suggestedFileName,
              expectedByteSize: nil,
-@@ -70,7 +164,9 @@ actor PTPIPSession {
+@@ -70,7 +172,9 @@ actor PTPIPSession {
          expectedByteSize: Int64? = nil,
          onProgress: (@Sendable (DownloadTransferProgress) async -> Void)?
      ) async throws -> URL {
@@ -8940,6 +8958,17 @@ index 86f75dd..ff6bdac 100644
              handle: handle,
              suggestedFileName: suggestedFileName,
              expectedByteSize: expectedByteSize,
+@@ -88,7 +192,9 @@ actor PTPIPSession {
+     }
+ 
+     func downloadThumbnail(handle: UInt32) async throws -> Data? {
+-        try await loadThumbnailData(handle: handle)
++        bulkAssetLoadTasks += 1
++        defer { bulkAssetLoadTasks -= 1 }
++        return try await loadThumbnailData(handle: handle)
+     }
+ 
+     func consumeDiagnostics() -> [String] {
 diff --git a/Services/PTPIPTCPConnection.swift b/Services/PTPIPTCPConnection.swift
 index b0ef88d..80b86d5 100644
 --- a/Services/PTPIPTCPConnection.swift
